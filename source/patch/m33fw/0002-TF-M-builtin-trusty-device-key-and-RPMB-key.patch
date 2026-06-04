@@ -1,0 +1,280 @@
+From 18525a14379e61e11749d2934f9b915e6c349a60 Mon Sep 17 00:00:00 2001
+From: Yves COPPEAUX <yves.coppeaux@st.com>
+Date: Thu, 18 Dec 2025 11:40:36 +0100
+Subject: [PATCH 2/4] TF-M builtin trusty device key and RPMB key
+
+  Add TFM builtin OTP trusty device key and rpmb key.
+
+  included values for TFM_DUMMY_PROVISIONNING
+---
+ .../devicetree/dts/arm/stm/stm32mp251.dtsi    | 14 ++++
+ .../common/stm32mp2xx/secure/crypto_keys.c    | 64 +++++++++++++++++++
+ .../target/stm/common/stm32mp2xx/secure/otp.c | 39 +++++++++++
+ .../secure/platform_builtin_key_loader_ids.h  |  2 +
+ .../stm32mp2xx/secure/platform_otp_ids.h      |  3 +
+ .../stm32mp2xx/secure/tfm_builtin_key_ids.h   |  2 +
+ .../psa_driver_api/tfm_builtin_key_loader.h   |  2 +
+ 7 files changed, 126 insertions(+)
+
+diff --git a/platform/ext/target/stm/common/devicetree/dts/arm/stm/stm32mp251.dtsi b/platform/ext/target/stm/common/devicetree/dts/arm/stm/stm32mp251.dtsi
+index 0ed177a12..0d402e64e 100644
+--- a/platform/ext/target/stm/common/devicetree/dts/arm/stm/stm32mp251.dtsi
++++ b/platform/ext/target/stm/common/devicetree/dts/arm/stm/stm32mp251.dtsi
+@@ -107,6 +107,8 @@
+ 			      <&ddr_fw_pkh>,
+ 			      <&ca35_fw_pkh>,
+ 			      <&fip_edmk>,
++			      <&rpmbk>,
++			      <&trusty_dv_mk>,
+ 			      <&iak>;
+ 		nvmem-cell-names = "implementation_id",
+ 				   "rpn_otp",
+@@ -119,6 +121,8 @@
+ 				   "ddr_fw_pkh",
+ 				   "ca35_fw_pkh",
+ 				   "fip_edmk",
++				   "rpmbk",
++				   "trusty_dv_mk",
+ 				   "iak";
+ 		status = "okay";
+ 	};
+@@ -718,6 +722,16 @@
+ 				reg = <0x410 0x20>;
+ 			};
+ 
++			rpmbk: otp268@430 {
++				#nvmem-cell-cells = <0>;
++				reg = <0x430 0x20>;
++			};
++
++			trusty_dv_mk: otp276@450 {
++				#nvmem-cell-cells = <0>;
++				reg = <0x450 0x20>;
++			};
++
+ 			iak: otp352@580 {
+ 				#nvmem-cell-cells = <0>;
+ 				reg = <0x580 0x20>;
+diff --git a/platform/ext/target/stm/common/stm32mp2xx/secure/crypto_keys.c b/platform/ext/target/stm/common/stm32mp2xx/secure/crypto_keys.c
+index 4e5e37d00..4d2cf0d03 100644
+--- a/platform/ext/target/stm/common/stm32mp2xx/secure/crypto_keys.c
++++ b/platform/ext/target/stm/common/stm32mp2xx/secure/crypto_keys.c
+@@ -370,6 +370,56 @@ psa_abort:
+ }
+ #endif
+ 
++static enum tfm_plat_err_t tfm_plat_get_trusty_dk(uint8_t *buf, size_t buf_len,
++                                            size_t *key_len,
++                                            psa_key_bits_t *key_bits,
++                                            psa_algorithm_t *algorithm,
++                                            psa_key_type_t *type)
++{
++	enum tfm_plat_err_t err;
++
++	err = tfm_plat_otp_get_size(PLAT_OTP_ID_TRUSTY_DV_MK, key_len);
++	if (err != TFM_PLAT_ERR_SUCCESS) {
++		return err;
++	}
++
++	err = tfm_plat_otp_read(PLAT_OTP_ID_TRUSTY_DV_MK, *key_len, buf);
++	if (err != TFM_PLAT_ERR_SUCCESS) {
++		return err;
++	}
++
++	*key_bits = *key_len * 8;
++	*algorithm = PSA_ALG_HKDF(PSA_ALG_SHA_256);
++	*type = PSA_KEY_TYPE_DERIVE;
++
++	return TFM_PLAT_ERR_SUCCESS;
++}
++
++static enum tfm_plat_err_t tfm_plat_get_rpmb(uint8_t *buf, size_t buf_len,
++                                            size_t *key_len,
++                                            psa_key_bits_t *key_bits,
++                                            psa_algorithm_t *algorithm,
++                                            psa_key_type_t *type)
++{
++	enum tfm_plat_err_t err;
++
++	err = tfm_plat_otp_get_size(PLAT_OTP_ID_RPMBK, key_len);
++	if (err != TFM_PLAT_ERR_SUCCESS) {
++		return err;
++	}
++
++	err = tfm_plat_otp_read(PLAT_OTP_ID_RPMBK, *key_len, buf);
++	if (err != TFM_PLAT_ERR_SUCCESS) {
++		return err;
++	}
++
++	*key_bits = *key_len * 8;
++	*algorithm = PSA_ALG_HMAC(PSA_ALG_SHA_256);
++	*type = PSA_KEY_TYPE_HMAC;
++
++	return TFM_PLAT_ERR_SUCCESS;
++}
++
+ #ifdef TFM_PARTITION_INITIAL_ATTESTATION
+ static enum tfm_plat_err_t tfm_plat_get_iak(uint8_t *buf, size_t buf_len,
+ 					    size_t *key_len,
+@@ -424,6 +474,7 @@ static const tfm_plat_builtin_key_per_user_policy_t g_iak_per_user_policy[] = {
+ };
+ #endif /* TFM_PARTITION_INITIAL_ATTESTATION */
+ 
++
+ /**
+  * @brief Table describing per-key user policies
+  *
+@@ -435,6 +486,9 @@ static const tfm_plat_builtin_key_policy_t g_builtin_keys_policy[] = {
+ 		.per_user_policy = NUMBER_OF_ELEMENTS_OF(g_iak_per_user_policy),
+ 		.policy_ptr = g_iak_per_user_policy},
+ #endif /* TFM_PARTITION_INITIAL_ATTESTATION */
++
++	{.key_id = TFM_BUILTIN_KEY_ID_TRUSTY_DK, .per_user_policy = 0, .usage = PSA_KEY_USAGE_DERIVE},
++ 	{.key_id = TFM_BUILTIN_KEY_ID_RPMB, .per_user_policy = 0, .usage = PSA_KEY_USAGE_SIGN_MESSAGE | PSA_KEY_USAGE_VERIFY_MESSAGE | PSA_KEY_USAGE_EXPORT},
+ };
+ 
+ /**
+@@ -453,6 +507,16 @@ static const tfm_plat_builtin_key_descriptor_t g_builtin_keys_desc[] = {
+ 		.lifetime = TFM_BUILTIN_KEY_LOADER_LIFETIME,
+ 		.loader_key_func = tfm_plat_get_iak},
+ #endif /* TFM_PARTITION_INITIAL_ATTESTATION */
++
++	{.key_id = TFM_BUILTIN_KEY_ID_TRUSTY_DK,
++		.slot_number = TFM_BUILTIN_KEY_SLOT_TRUSTY_DK,
++		.lifetime = TFM_BUILTIN_KEY_LOADER_LIFETIME,
++		.loader_key_func = tfm_plat_get_trusty_dk},
++	{.key_id = TFM_BUILTIN_KEY_ID_RPMB,
++		.slot_number = TFM_BUILTIN_KEY_SLOT_RPMB,
++		.lifetime = TFM_BUILTIN_KEY_LOADER_LIFETIME,
++		.loader_key_func = tfm_plat_get_rpmb},
++
+ };
+ 
+ size_t tfm_plat_builtin_key_get_policy_table_ptr(const tfm_plat_builtin_key_policy_t *desc_ptr[])
+diff --git a/platform/ext/target/stm/common/stm32mp2xx/secure/otp.c b/platform/ext/target/stm/common/stm32mp2xx/secure/otp.c
+index 3112d05f4..29ee415e2 100644
+--- a/platform/ext/target/stm/common/stm32mp2xx/secure/otp.c
++++ b/platform/ext/target/stm/common/stm32mp2xx/secure/otp.c
+@@ -27,6 +27,8 @@
+ __PACKED_STRUCT tfm_psa_rot_provisioning_data_t {
+ 	uint8_t iak[32];
+ 	uint8_t adac_rotpkh[32];
++	uint8_t rpmbk[32];
++	uint8_t trusty_dv_mk[32];
+ #if defined(STM32_BL2)
+ 	uint8_t tfm_fw_pkh[32];
+ 	uint8_t ddr_fw_pkh[32];
+@@ -49,6 +51,23 @@ static const struct tfm_psa_rot_provisioning_data_t psa_rot_prov_data = {
+ 		0x1e, 0x10, 0xac, 0x01, 0xd4, 0x0c, 0xac, 0x7d,
+ 	},
+ #endif
++	.rpmbk = {
++		/*0x39, 0xE9, 0x77, 0x77, 0x76, 0xB5, 0x15, 0xC9,
++		0x31, 0xCD, 0x17, 0xF7, 0xE8, 0x08, 0xD2, 0x1E,
++		0x28, 0xD3, 0x50, 0xB7, 0xD8, 0x77, 0x49, 0x3F,
++		0x07, 0xA7, 0xA3, 0x77, 0x13, 0x84, 0xD2, 0x0D,*/
++		0xD3, 0xEB, 0x3E, 0xC3, 0x6E, 0x33, 0x4C, 0x9F,
++		0x98, 0x8C, 0xE2, 0xC0, 0xB8, 0x59, 0x54, 0x61,
++		0x0D, 0x2B, 0xCF, 0x86, 0x64, 0x84, 0x4D, 0xF2,
++		0xAB, 0x56, 0xE6, 0xC6, 0x1B, 0xB7, 0x01, 0xE4,
++	},
++	.trusty_dv_mk = {
++		0x74, 0x68, 0x69, 0x73, 0x20, 0x69, 0x73, 0x20,
++		0x61, 0x20, 0x66, 0x61, 0x6b, 0x65, 0x20, 0x75,
++		0x6e, 0x69, 0x71, 0x75, 0x65, 0x20, 0x64, 0x65,
++		0x76, 0x69, 0x63, 0x65, 0x20, 0x6b, 0x65, 0x79,
++	},
++
+ #if defined(STM32_BL2)
+ #if defined(MCUBOOT_SIGN_RSA) && (MCUBOOT_SIGN_RSA_LEN == 3072)
+ 	.tfm_fw_pkh = {
+@@ -147,6 +166,12 @@ static const struct device *nvmem_dev_from_otp_id(enum tfm_otp_element_id_t id)
+ 	case PLAT_OTP_ID_FIP_EDMK:
+ 		dev = DT_INST_DEV_NVMEM(0, fip_edmk);
+ 		break;
++	case PLAT_OTP_ID_RPMBK:
++		dev = DT_INST_DEV_NVMEM(0, rpmbk);
++		break;
++	case PLAT_OTP_ID_TRUSTY_DV_MK:
++		dev = DT_INST_DEV_NVMEM(0, trusty_dv_mk);
++		break;
+ 	default:
+ 		dev = NULL;
+ 		break;
+@@ -238,6 +263,20 @@ static enum tfm_plat_err_t stm32_set_default_value(enum tfm_otp_element_id_t id,
+ 		break;
+ #endif
+ #endif
++	case PLAT_OTP_ID_RPMBK:
++		if (out_len > sizeof(psa_rot_prov_data.rpmbk))
++			return TFM_PLAT_ERR_INVALID_INPUT;
++
++		memcpy((void*)out, psa_rot_prov_data.rpmbk, out_len);
++		break;
++
++	case PLAT_OTP_ID_TRUSTY_DV_MK:
++		if (out_len > sizeof(psa_rot_prov_data.trusty_dv_mk))
++			return TFM_PLAT_ERR_INVALID_INPUT;
++
++		memcpy((void*)out, psa_rot_prov_data.trusty_dv_mk, out_len);
++		break;
++
+ 	default:
+ 		break;
+ 	}
+diff --git a/platform/ext/target/stm/common/stm32mp2xx/secure/platform_builtin_key_loader_ids.h b/platform/ext/target/stm/common/stm32mp2xx/secure/platform_builtin_key_loader_ids.h
+index 68423bf2a..322420d42 100644
+--- a/platform/ext/target/stm/common/stm32mp2xx/secure/platform_builtin_key_loader_ids.h
++++ b/platform/ext/target/stm/common/stm32mp2xx/secure/platform_builtin_key_loader_ids.h
+@@ -17,6 +17,8 @@ extern "C" {
+ enum psa_drv_slot_number_t {
+ 	TFM_BUILTIN_KEY_SLOT_HUK = 0,
+ 	TFM_BUILTIN_KEY_SLOT_IAK,
++	TFM_BUILTIN_KEY_SLOT_TRUSTY_DK,
++	TFM_BUILTIN_KEY_SLOT_RPMB,
+ 	TFM_BUILTIN_KEY_SLOT_MAX,
+ };
+ 
+diff --git a/platform/ext/target/stm/common/stm32mp2xx/secure/platform_otp_ids.h b/platform/ext/target/stm/common/stm32mp2xx/secure/platform_otp_ids.h
+index 97599869a..bae82e544 100644
+--- a/platform/ext/target/stm/common/stm32mp2xx/secure/platform_otp_ids.h
++++ b/platform/ext/target/stm/common/stm32mp2xx/secure/platform_otp_ids.h
+@@ -63,6 +63,9 @@ enum tfm_otp_element_id_t {
+ 
+     PLAT_OTP_ID_STM32_CERTIF,
+ 
++    PLAT_OTP_ID_RPMBK,
++    PLAT_OTP_ID_TRUSTY_DV_MK,
++
+     PLAT_OTP_ID_MAX = UINT32_MAX,
+ };
+ 
+diff --git a/platform/ext/target/stm/common/stm32mp2xx/secure/tfm_builtin_key_ids.h b/platform/ext/target/stm/common/stm32mp2xx/secure/tfm_builtin_key_ids.h
+index 7a50d3133..01abeddb2 100644
+--- a/platform/ext/target/stm/common/stm32mp2xx/secure/tfm_builtin_key_ids.h
++++ b/platform/ext/target/stm/common/stm32mp2xx/secure/tfm_builtin_key_ids.h
+@@ -24,6 +24,8 @@ enum tfm_builtin_key_id_t {
+ 	TFM_BUILTIN_KEY_ID_DAK_SEED,
+ #endif /* TFM_PARTITION_DELEGATED_ATTESTATION */
+ 	TFM_BUILTIN_KEY_ID_PLAT_SPECIFIC_MIN = 0x7FFF816Bu,
++	TFM_BUILTIN_KEY_ID_TRUSTY_DK,
++	TFM_BUILTIN_KEY_ID_RPMB,
+ 	TFM_BUILTIN_KEY_ID_MAX = 0x7FFF817Bu,
+ };
+ 
+diff --git a/secure_fw/partitions/crypto/psa_driver_api/tfm_builtin_key_loader.h b/secure_fw/partitions/crypto/psa_driver_api/tfm_builtin_key_loader.h
+index 26885da47..2c1a86b62 100644
+--- a/secure_fw/partitions/crypto/psa_driver_api/tfm_builtin_key_loader.h
++++ b/secure_fw/partitions/crypto/psa_driver_api/tfm_builtin_key_loader.h
+@@ -18,6 +18,8 @@ extern "C" {
+ enum psa_drv_slot_number_t {
+     TFM_BUILTIN_KEY_SLOT_HUK = 0,
+     TFM_BUILTIN_KEY_SLOT_IAK,
++    TFM_BUILTIN_KEY_SLOT_TRUSTY_DK,
++    TFM_BUILTIN_KEY_SLOT_RPMB,
+ #ifdef TFM_PARTITION_DELEGATED_ATTESTATION
+     TFM_BUILTIN_KEY_SLOT_DAK_SEED,
+ #endif /* TFM_PARTITION_DELEGATED_ATTESTATION */
+-- 
+2.34.1
+

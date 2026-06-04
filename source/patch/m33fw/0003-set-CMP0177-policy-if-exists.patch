@@ -1,0 +1,49 @@
+From 584979b5452a05e5c264072b405261588c5df1ef Mon Sep 17 00:00:00 2001
+From: Nicolas LOUBOUTIN <nicolas.louboutin@st.com>
+Date: Tue, 20 Jan 2026 09:48:42 +0100
+Subject: [PATCH 3/4] set CMP0177 policy if exists
+
+Avoid following warning :
+Policy CMP0177 is not set: install() DESTINATION paths are normalized.
+Run "cmake --help-policy CMP0177" for policy details.
+Use the cmake_policy command to set the policy and suppress this warning.
+---
+ platform/ext/target/stm/common/stm32mp2xx/CMakeLists.txt     | 5 +++++
+ .../target/stm/common/stm32mp2xx/stm32mp25/CMakeLists.txt    | 5 +++++
+ 2 files changed, 10 insertions(+)
+
+diff --git a/platform/ext/target/stm/common/stm32mp2xx/CMakeLists.txt b/platform/ext/target/stm/common/stm32mp2xx/CMakeLists.txt
+index 9a81f1bc6..f88468aa5 100644
+--- a/platform/ext/target/stm/common/stm32mp2xx/CMakeLists.txt
++++ b/platform/ext/target/stm/common/stm32mp2xx/CMakeLists.txt
+@@ -6,6 +6,11 @@
+ #-------------------------------------------------------------------------------
+ cmake_policy(SET CMP0076 NEW)
+ 
++# For CMake >= 3.31 where CMP0177 exists
++if(POLICY CMP0177)
++  cmake_policy(SET CMP0177 NEW)
++endif()
++
+ # fetch cmsis-core for soc header files
+ include(${STM_FAMILY_DIR}/lib/cmsis-core/cmsis_core.cmake)
+ 
+diff --git a/platform/ext/target/stm/common/stm32mp2xx/stm32mp25/CMakeLists.txt b/platform/ext/target/stm/common/stm32mp2xx/stm32mp25/CMakeLists.txt
+index d35476790..9fa4cdd94 100644
+--- a/platform/ext/target/stm/common/stm32mp2xx/stm32mp25/CMakeLists.txt
++++ b/platform/ext/target/stm/common/stm32mp2xx/stm32mp25/CMakeLists.txt
+@@ -7,6 +7,11 @@
+ #-------------------------------------------------------------------------------
+ cmake_policy(SET CMP0076 NEW)
+ 
++# For CMake >= 3.31 where CMP0177 exists
++if(POLICY CMP0177)
++  cmake_policy(SET CMP0177 NEW)
++endif()
++
+ #def for stm32mp2
+ include(${STM_FAMILY_DIR}/CMakeLists.txt)
+ 
+-- 
+2.34.1
+

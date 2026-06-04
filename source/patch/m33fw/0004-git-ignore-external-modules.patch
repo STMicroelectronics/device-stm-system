@@ -1,0 +1,26 @@
+From a787ad78bd816cca5de5589f2cbfc10652595f3d Mon Sep 17 00:00:00 2001
+From: Nicolas LOUBOUTIN <nicolas.louboutin@st.com>
+Date: Tue, 20 Jan 2026 09:50:54 +0100
+Subject: [PATCH 4/4] git ignore external modules
+
+all external modules are part of dedicated repositories.
+
+Signed-off-by: Nicolas LOUBOUTIN <nicolas.louboutin@st.com>
+---
+ .gitignore | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/.gitignore b/.gitignore
+index 1155ab10c..df19efd41 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -31,3 +31,6 @@ localrepos.cmake
+ 
+ # Python venv
+ venv
++
++# remove by default all external modules
++external/
+-- 
+2.34.1
+

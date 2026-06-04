@@ -1,0 +1,53 @@
+From e3419f33d8940b7924ba50aa5ef57c4c83c7e436 Mon Sep 17 00:00:00 2001
+From: Nicolas LOUBOUTIN <nicolas.louboutin@st.com>
+Date: Wed, 29 Jan 2025 09:33:54 +0100
+Subject: [PATCH] Remove optional Clang-Format configuration not compatible
+ with Android toolchain
+
+Signed-off-by: Nicolas LOUBOUTIN <nicolas.louboutin@st.com>
+---
+ CMakeLists.txt | 28 ----------------------------
+ 1 file changed, 28 deletions(-)
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index a673eb3c..5c1584fb 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -734,34 +734,6 @@ if(Yamllint_FOUND)
+     list(APPEND lint_targets "lint-yaml")
+ endif()
+ 
+-#
+-# Configure Clang-Format.
+-#
+-
+-find_package(Clang QUIET OPTIONAL_COMPONENTS Format FormatGit)
+-
+-if(Clang_FormatGit_FOUND)
+-    add_custom_target(
+-        format-diff-c
+-        COMMAND Clang::FormatGit HEAD
+-        WORKING_DIRECTORY "${SCP_SOURCE_DIR}"
+-        COMMENT "Formatting modified C/C++ sources..."
+-        COMMAND_EXPAND_LISTS)
+-
+-    list(APPEND format_diff_targets "format-diff-c")
+-endif()
+-
+-if(Clang_Format_FOUND)
+-    add_custom_target(
+-        format-c
+-        COMMAND Clang::Format -i "${c_sources}"
+-        WORKING_DIRECTORY "${SCP_SOURCE_DIR}"
+-        COMMENT "Formatting C/C++ sources..."
+-        COMMAND_EXPAND_LISTS)
+-
+-    list(APPEND format_targets "format-c")
+-endif()
+-
+ #
+ # Configure run-clang-format.
+ #
+-- 
+2.34.1
+
