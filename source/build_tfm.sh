@@ -417,7 +417,6 @@ extract_buildconfig()
   tfm_cmake+="-DSCP_FW_PATH=${tfm_src}/${scpfw_sub_src} "
   tfm_cmake+="-DSTM32MP2XX_HAL_DRIVER_PATH=${tfm_src}/${stm32mp2xx_hal_driver_sub_src} "
   tfm_cmake+="-DCMSIS_DEVICE_MP2_PATH=${tfm_src}/${cmcis_device_mp2_sub_src} "
-  tfm_cmake+="-DSTM32CUBE_STL_PATH=${tfm_src}/${stm32cub_stl_sub_src} "
   tfm_cmake+="-DSTM32MP2_LP_PATH=${tfm_src}/${stm32mp2_lp_sub_src} "
 
   # build option (debug or release)
