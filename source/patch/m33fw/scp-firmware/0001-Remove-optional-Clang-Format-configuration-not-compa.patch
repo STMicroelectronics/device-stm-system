@@ -1,4 +1,4 @@
-From e3419f33d8940b7924ba50aa5ef57c4c83c7e436 Mon Sep 17 00:00:00 2001
+From f2484c8dcfb9074e6bd2b20879416c616bbd3a98 Mon Sep 17 00:00:00 2001
 From: Nicolas LOUBOUTIN <nicolas.louboutin@st.com>
 Date: Wed, 29 Jan 2025 09:33:54 +0100
 Subject: [PATCH] Remove optional Clang-Format configuration not compatible

@@ -1,70 +1,72 @@
-# 0 "/local/views3/frq09432/st-android-16.0.0-2026-05-26/out-bsp/stm32mp2/M33FW_OBJ/stm32mp257f-ev1/spe/build-spe/platform/target/native_driver/src/ddr/signing_layout.c"
-# 1 "/local/views3/frq09432/st-android-16.0.0-2026-05-26/out-bsp/stm32mp2/M33FW_OBJ/stm32mp257f-ev1/spe/build-spe/platform/target/native_driver/src/ddr//"
+# 0 "/local/views3/frq09432/st-android-16.0.0-2026-07-30/out-bsp/stm32mp2/M33FW_OBJ/stm32mp257f-ev1/spe/platform/target/native_driver/src/ddr/signing_layout.c"
+# 1 "/local/views3/frq09432/st-android-16.0.0-2026-07-30/out-bsp/stm32mp2/M33FW_OBJ/stm32mp257f-ev1/spe/platform/target/native_driver/src/ddr//"
 # 0 "<built-in>"
 # 0 "<command-line>"
-# 1 "/local/views3/frq09432/st-android-16.0.0-2026-05-26/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/include/cmsis_override.h" 1
+# 1 "/local/views3/frq09432/st-android-16.0.0-2026-07-30/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/include/cmsis_override.h" 1
 # 0 "<command-line>" 2
-# 1 "/local/views3/frq09432/st-android-16.0.0-2026-05-26/out-bsp/stm32mp2/M33FW_OBJ/stm32mp257f-ev1/spe/build-spe/platform/target/native_driver/src/ddr/signing_layout.c"
+# 1 "/local/views3/frq09432/st-android-16.0.0-2026-07-30/out-bsp/stm32mp2/M33FW_OBJ/stm32mp257f-ev1/spe/platform/target/native_driver/src/ddr/signing_layout.c"
 
 
 
 
 
 
-# 1 "/local/views3/frq09432/st-android-16.0.0-2026-05-26/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/stm32mp257f_ev1/include/region_defs.h" 1
-# 20 "/local/views3/frq09432/st-android-16.0.0-2026-05-26/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/stm32mp257f_ev1/include/region_defs.h"
-# 1 "/local/views3/frq09432/st-android-16.0.0-2026-05-26/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/stm32mp257f_ev1/include/flash_layout.h" 1
-# 20 "/local/views3/frq09432/st-android-16.0.0-2026-05-26/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/stm32mp257f_ev1/include/flash_layout.h"
-# 1 "/local/views3/frq09432/st-android-16.0.0-2026-05-26/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/stm32mp257f_ev1/include/bl2_image_id.h" 1
-# 21 "/local/views3/frq09432/st-android-16.0.0-2026-05-26/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/stm32mp257f_ev1/include/flash_layout.h" 2
-# 1 "/local/views3/frq09432/st-android-16.0.0-2026-05-26/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/stm32mp257f_ev1/include/region_defs.h" 1
-# 22 "/local/views3/frq09432/st-android-16.0.0-2026-05-26/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/stm32mp257f_ev1/include/flash_layout.h" 2
-# 1 "/local/views3/frq09432/st-android-16.0.0-2026-05-26/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/stm32mp257f_ev1/include/device_cfg.h" 1
-# 23 "/local/views3/frq09432/st-android-16.0.0-2026-05-26/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/stm32mp257f_ev1/include/flash_layout.h" 2
-# 1 "/local/views3/frq09432/st-android-16.0.0-2026-05-26/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/common/devicetree/include/devicetree.h" 1
-# 22 "/local/views3/frq09432/st-android-16.0.0-2026-05-26/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/common/devicetree/include/devicetree.h"
-# 1 "/local/views3/frq09432/st-android-16.0.0-2026-05-26/out-bsp/stm32mp2/M33FW_OBJ/stm32mp257f-ev1/spe/build-spe/generated/devicetree/platform_bl2/devicetree_generated.h" 1
-# 23 "/local/views3/frq09432/st-android-16.0.0-2026-05-26/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/common/devicetree/include/devicetree.h" 2
-# 1 "/local/views3/frq09432/st-android-16.0.0-2026-05-26/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/common/devicetree/include/util_macro.h" 1
-# 37 "/local/views3/frq09432/st-android-16.0.0-2026-05-26/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/common/devicetree/include/util_macro.h"
-# 1 "/local/views3/frq09432/st-android-16.0.0-2026-05-26/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/common/devicetree/include/util_internal.h" 1
-# 20 "/local/views3/frq09432/st-android-16.0.0-2026-05-26/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/common/devicetree/include/util_internal.h"
-# 1 "/local/views3/frq09432/st-android-16.0.0-2026-05-26/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/common/devicetree/include/util_loops.h" 1
-# 21 "/local/views3/frq09432/st-android-16.0.0-2026-05-26/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/common/devicetree/include/util_internal.h" 2
-# 38 "/local/views3/frq09432/st-android-16.0.0-2026-05-26/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/common/devicetree/include/util_macro.h" 2
-# 24 "/local/views3/frq09432/st-android-16.0.0-2026-05-26/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/common/devicetree/include/devicetree.h" 2
-# 4451 "/local/views3/frq09432/st-android-16.0.0-2026-05-26/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/common/devicetree/include/devicetree.h"
-# 1 "/local/views3/frq09432/st-android-16.0.0-2026-05-26/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/common/devicetree/include/devicetree/ordinals.h" 1
-# 4452 "/local/views3/frq09432/st-android-16.0.0-2026-05-26/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/common/devicetree/include/devicetree.h" 2
-# 1 "/local/views3/frq09432/st-android-16.0.0-2026-05-26/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/common/devicetree/include/devicetree/clocks.h" 1
-# 4453 "/local/views3/frq09432/st-android-16.0.0-2026-05-26/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/common/devicetree/include/devicetree.h" 2
-# 1 "/local/views3/frq09432/st-android-16.0.0-2026-05-26/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/common/devicetree/include/devicetree/pinctrl.h" 1
-# 4454 "/local/views3/frq09432/st-android-16.0.0-2026-05-26/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/common/devicetree/include/devicetree.h" 2
-# 1 "/local/views3/frq09432/st-android-16.0.0-2026-05-26/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/common/devicetree/include/devicetree/gpio.h" 1
-# 4455 "/local/views3/frq09432/st-android-16.0.0-2026-05-26/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/common/devicetree/include/devicetree.h" 2
-# 1 "/local/views3/frq09432/st-android-16.0.0-2026-05-26/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/common/devicetree/include/devicetree/reset.h" 1
-# 4456 "/local/views3/frq09432/st-android-16.0.0-2026-05-26/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/common/devicetree/include/devicetree.h" 2
-# 1 "/local/views3/frq09432/st-android-16.0.0-2026-05-26/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/common/devicetree/include/devicetree/mbox.h" 1
-# 4457 "/local/views3/frq09432/st-android-16.0.0-2026-05-26/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/common/devicetree/include/devicetree.h" 2
-# 24 "/local/views3/frq09432/st-android-16.0.0-2026-05-26/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/stm32mp257f_ev1/include/flash_layout.h" 2
-# 1 "/local/views3/frq09432/st-android-16.0.0-2026-05-26/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/common/stm32mp2xx/native_driver/include/cmsis_fixed_partitions.h" 1
-# 25 "/local/views3/frq09432/st-android-16.0.0-2026-05-26/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/stm32mp257f_ev1/include/flash_layout.h" 2
-# 1 "/local/views3/frq09432/st-android-16.0.0-2026-05-26/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/common/stm32mp2xx/stm32mp25/soc_config.h" 1
-# 10 "/local/views3/frq09432/st-android-16.0.0-2026-05-26/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/common/stm32mp2xx/stm32mp25/soc_config.h"
-# 1 "/local/views3/frq09432/st-android-16.0.0-2026-05-26/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/common/devicetree/include/dt-bindings/clock/st,stm32mp25-rcc.h" 1
-# 11 "/local/views3/frq09432/st-android-16.0.0-2026-05-26/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/common/stm32mp2xx/stm32mp25/soc_config.h" 2
-# 26 "/local/views3/frq09432/st-android-16.0.0-2026-05-26/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/stm32mp257f_ev1/include/flash_layout.h" 2
-# 21 "/local/views3/frq09432/st-android-16.0.0-2026-05-26/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/stm32mp257f_ev1/include/region_defs.h" 2
-# 8 "/local/views3/frq09432/st-android-16.0.0-2026-05-26/out-bsp/stm32mp2/M33FW_OBJ/stm32mp257f-ev1/spe/build-spe/platform/target/native_driver/src/ddr/signing_layout.c" 2
+# 1 "/local/views3/frq09432/st-android-16.0.0-2026-07-30/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/stm32mp257f_ev1/include/region_defs.h" 1
+# 20 "/local/views3/frq09432/st-android-16.0.0-2026-07-30/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/stm32mp257f_ev1/include/region_defs.h"
+# 1 "/local/views3/frq09432/st-android-16.0.0-2026-07-30/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/stm32mp257f_ev1/include/flash_layout.h" 1
+# 20 "/local/views3/frq09432/st-android-16.0.0-2026-07-30/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/stm32mp257f_ev1/include/flash_layout.h"
+# 1 "/local/views3/frq09432/st-android-16.0.0-2026-07-30/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/stm32mp257f_ev1/include/bl2_image_id.h" 1
+# 21 "/local/views3/frq09432/st-android-16.0.0-2026-07-30/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/stm32mp257f_ev1/include/flash_layout.h" 2
+# 1 "/local/views3/frq09432/st-android-16.0.0-2026-07-30/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/stm32mp257f_ev1/include/region_defs.h" 1
+# 22 "/local/views3/frq09432/st-android-16.0.0-2026-07-30/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/stm32mp257f_ev1/include/flash_layout.h" 2
+# 1 "/local/views3/frq09432/st-android-16.0.0-2026-07-30/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/stm32mp257f_ev1/include/device_cfg.h" 1
+# 23 "/local/views3/frq09432/st-android-16.0.0-2026-07-30/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/stm32mp257f_ev1/include/flash_layout.h" 2
+# 1 "/local/views3/frq09432/st-android-16.0.0-2026-07-30/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/common/devicetree/include/devicetree.h" 1
+# 22 "/local/views3/frq09432/st-android-16.0.0-2026-07-30/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/common/devicetree/include/devicetree.h"
+# 1 "/local/views3/frq09432/st-android-16.0.0-2026-07-30/out-bsp/stm32mp2/M33FW_OBJ/stm32mp257f-ev1/spe/generated/devicetree/platform_bl2/devicetree_generated.h" 1
+# 23 "/local/views3/frq09432/st-android-16.0.0-2026-07-30/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/common/devicetree/include/devicetree.h" 2
+# 1 "/local/views3/frq09432/st-android-16.0.0-2026-07-30/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/common/devicetree/include/util_macro.h" 1
+# 37 "/local/views3/frq09432/st-android-16.0.0-2026-07-30/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/common/devicetree/include/util_macro.h"
+# 1 "/local/views3/frq09432/st-android-16.0.0-2026-07-30/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/common/devicetree/include/util_internal.h" 1
+# 20 "/local/views3/frq09432/st-android-16.0.0-2026-07-30/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/common/devicetree/include/util_internal.h"
+# 1 "/local/views3/frq09432/st-android-16.0.0-2026-07-30/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/common/devicetree/include/util_loops.h" 1
+# 21 "/local/views3/frq09432/st-android-16.0.0-2026-07-30/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/common/devicetree/include/util_internal.h" 2
+# 38 "/local/views3/frq09432/st-android-16.0.0-2026-07-30/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/common/devicetree/include/util_macro.h" 2
+# 24 "/local/views3/frq09432/st-android-16.0.0-2026-07-30/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/common/devicetree/include/devicetree.h" 2
+# 5119 "/local/views3/frq09432/st-android-16.0.0-2026-07-30/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/common/devicetree/include/devicetree.h"
+# 1 "/local/views3/frq09432/st-android-16.0.0-2026-07-30/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/common/devicetree/include/devicetree/ordinals.h" 1
+# 5120 "/local/views3/frq09432/st-android-16.0.0-2026-07-30/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/common/devicetree/include/devicetree.h" 2
+# 1 "/local/views3/frq09432/st-android-16.0.0-2026-07-30/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/common/devicetree/include/devicetree/clocks.h" 1
+# 5121 "/local/views3/frq09432/st-android-16.0.0-2026-07-30/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/common/devicetree/include/devicetree.h" 2
+# 1 "/local/views3/frq09432/st-android-16.0.0-2026-07-30/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/common/devicetree/include/devicetree/pinctrl.h" 1
+# 5122 "/local/views3/frq09432/st-android-16.0.0-2026-07-30/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/common/devicetree/include/devicetree.h" 2
+# 1 "/local/views3/frq09432/st-android-16.0.0-2026-07-30/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/common/devicetree/include/devicetree/gpio.h" 1
+# 5123 "/local/views3/frq09432/st-android-16.0.0-2026-07-30/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/common/devicetree/include/devicetree.h" 2
+# 1 "/local/views3/frq09432/st-android-16.0.0-2026-07-30/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/common/devicetree/include/devicetree/reset.h" 1
+# 5124 "/local/views3/frq09432/st-android-16.0.0-2026-07-30/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/common/devicetree/include/devicetree.h" 2
+# 1 "/local/views3/frq09432/st-android-16.0.0-2026-07-30/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/common/devicetree/include/devicetree/mbox.h" 1
+# 5125 "/local/views3/frq09432/st-android-16.0.0-2026-07-30/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/common/devicetree/include/devicetree.h" 2
+# 1 "/local/views3/frq09432/st-android-16.0.0-2026-07-30/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/common/devicetree/include/devicetree/interrupt.h" 1
+# 5126 "/local/views3/frq09432/st-android-16.0.0-2026-07-30/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/common/devicetree/include/devicetree.h" 2
+# 24 "/local/views3/frq09432/st-android-16.0.0-2026-07-30/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/stm32mp257f_ev1/include/flash_layout.h" 2
+# 1 "/local/views3/frq09432/st-android-16.0.0-2026-07-30/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/common/stm32mp2xx/native_driver/include/cmsis_fixed_partitions.h" 1
+# 25 "/local/views3/frq09432/st-android-16.0.0-2026-07-30/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/stm32mp257f_ev1/include/flash_layout.h" 2
+# 1 "/local/views3/frq09432/st-android-16.0.0-2026-07-30/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/common/stm32mp2xx/stm32mp25/soc_config.h" 1
+# 10 "/local/views3/frq09432/st-android-16.0.0-2026-07-30/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/common/stm32mp2xx/stm32mp25/soc_config.h"
+# 1 "/local/views3/frq09432/st-android-16.0.0-2026-07-30/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/common/devicetree/include/dt-bindings/clock/st,stm32mp25-rcc.h" 1
+# 11 "/local/views3/frq09432/st-android-16.0.0-2026-07-30/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/common/stm32mp2xx/stm32mp25/soc_config.h" 2
+# 26 "/local/views3/frq09432/st-android-16.0.0-2026-07-30/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/stm32mp257f_ev1/include/flash_layout.h" 2
+# 21 "/local/views3/frq09432/st-android-16.0.0-2026-07-30/device/stm/stm32mp2-system/tf-m-stm32mp2/platform/ext/target/stm/stm32mp257f_ev1/include/region_defs.h" 2
+# 8 "/local/views3/frq09432/st-android-16.0.0-2026-07-30/out-bsp/stm32mp2/M33FW_OBJ/stm32mp257f-ev1/spe/platform/target/native_driver/src/ddr/signing_layout.c" 2
 
 
 
 
 enum image_attributes {
     RE_SECURE_IMAGE_OFFSET = 0,
-    RE_SECURE_IMAGE_MAX_SIZE = 131072,
-    RE_NON_SECURE_IMAGE_OFFSET = 0 + 131072,
+    RE_SECURE_IMAGE_MAX_SIZE = (131072),
+    RE_NON_SECURE_IMAGE_OFFSET = 0 + (131072),
     RE_NON_SECURE_IMAGE_MAX_SIZE = 0,
-    RE_IMAGE_LOAD_ADDRESS = 235274240,
-    RE_SIGN_BIN_SIZE = 131072,
+    RE_IMAGE_LOAD_ADDRESS = (235274240),
+    RE_SIGN_BIN_SIZE = 0x80000U,
 };

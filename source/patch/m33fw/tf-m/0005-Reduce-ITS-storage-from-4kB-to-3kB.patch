@@ -1,0 +1,48 @@
+From 5e81027276d7e91173103cca15116d8e66182429 Mon Sep 17 00:00:00 2001
+From: Nicolas LOUBOUTIN <nicolas.louboutin@st.com>
+Date: Tue, 1 Sep 2026 10:50:34 +0200
+Subject: [PATCH 5/5] Reduce ITS storage from 4kB to 3kB
+
+Internal Trusted Storage reduced to 3kB in backup ram.
+It represents 6 assets minimum, considering 512B maximum per asset.
+Target: increase BL31 context storage to 5kB
+
+Signed-off-by: Nicolas LOUBOUTIN <nicolas.louboutin@st.com>
+---
+ platform/ext/target/stm/stm32mp257f_dk/include/flash_layout.h | 4 ++--
+ .../ext/target/stm/stm32mp257f_ev1/include/flash_layout.h     | 4 ++--
+ 2 files changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/platform/ext/target/stm/stm32mp257f_dk/include/flash_layout.h b/platform/ext/target/stm/stm32mp257f_dk/include/flash_layout.h
+index 54d2284ba..83d433502 100644
+--- a/platform/ext/target/stm/stm32mp257f_dk/include/flash_layout.h
++++ b/platform/ext/target/stm/stm32mp257f_dk/include/flash_layout.h
+@@ -109,8 +109,8 @@
+ #define ITS_RAM_FS_SIZE			TFM_HAL_ITS_FLASH_AREA_SIZE
+ #else
+ #define TFM_HAL_ITS_FLASH_DRIVER	Driver_FLASH_BKPSRAM
+-#define TFM_HAL_ITS_FLASH_AREA_ADDR	0x1000
+-#define TFM_HAL_ITS_FLASH_AREA_SIZE	0x1000
++#define TFM_HAL_ITS_FLASH_AREA_ADDR	0x1400
++#define TFM_HAL_ITS_FLASH_AREA_SIZE	0xC00
+ #define TFM_HAL_ITS_SECTORS_PER_BLOCK	(0x2)
+ #define TFM_HAL_ITS_PROGRAM_UNIT	FLASH_BKPSRAM_PROGRAM_UNIT
+ #define ITS_RAM_FS_SIZE			TFM_HAL_ITS_FLASH_AREA_SIZE
+diff --git a/platform/ext/target/stm/stm32mp257f_ev1/include/flash_layout.h b/platform/ext/target/stm/stm32mp257f_ev1/include/flash_layout.h
+index e70297472..c2bc77852 100644
+--- a/platform/ext/target/stm/stm32mp257f_ev1/include/flash_layout.h
++++ b/platform/ext/target/stm/stm32mp257f_ev1/include/flash_layout.h
+@@ -109,8 +109,8 @@
+ #define ITS_RAM_FS_SIZE			TFM_HAL_ITS_FLASH_AREA_SIZE
+ #else
+ #define TFM_HAL_ITS_FLASH_DRIVER	Driver_FLASH_BKPSRAM
+-#define TFM_HAL_ITS_FLASH_AREA_ADDR	0x1000
+-#define TFM_HAL_ITS_FLASH_AREA_SIZE	0x1000
++#define TFM_HAL_ITS_FLASH_AREA_ADDR	0x1400
++#define TFM_HAL_ITS_FLASH_AREA_SIZE	0xC00
+ #define TFM_HAL_ITS_SECTORS_PER_BLOCK	(0x2)
+ #define TFM_HAL_ITS_PROGRAM_UNIT	FLASH_BKPSRAM_PROGRAM_UNIT
+ #define ITS_RAM_FS_SIZE			TFM_HAL_ITS_FLASH_AREA_SIZE
+-- 
+2.34.1
+

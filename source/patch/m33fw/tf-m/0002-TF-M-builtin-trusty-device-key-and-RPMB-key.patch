@@ -1,26 +1,26 @@
-From 18525a14379e61e11749d2934f9b915e6c349a60 Mon Sep 17 00:00:00 2001
+From 72dd0085c913d19fbabb02abf43eb8aaf5b80fd9 Mon Sep 17 00:00:00 2001
 From: Yves COPPEAUX <yves.coppeaux@st.com>
 Date: Thu, 18 Dec 2025 11:40:36 +0100
-Subject: [PATCH 2/4] TF-M builtin trusty device key and RPMB key
+Subject: [PATCH 2/5] TF-M builtin trusty device key and RPMB key
 
   Add TFM builtin OTP trusty device key and rpmb key.
 
   included values for TFM_DUMMY_PROVISIONNING
 ---
- .../devicetree/dts/arm/stm/stm32mp251.dtsi    | 14 ++++
- .../common/stm32mp2xx/secure/crypto_keys.c    | 64 +++++++++++++++++++
- .../target/stm/common/stm32mp2xx/secure/otp.c | 39 +++++++++++
+ .../devicetree/dts/arm/stm/stm32mp251.dtsi    | 14 +++++
+ .../common/stm32mp2xx/secure/crypto_keys.c    | 63 +++++++++++++++++++
+ .../target/stm/common/stm32mp2xx/secure/otp.c | 39 ++++++++++++
  .../secure/platform_builtin_key_loader_ids.h  |  2 +
  .../stm32mp2xx/secure/platform_otp_ids.h      |  3 +
  .../stm32mp2xx/secure/tfm_builtin_key_ids.h   |  2 +
  .../psa_driver_api/tfm_builtin_key_loader.h   |  2 +
- 7 files changed, 126 insertions(+)
+ 7 files changed, 125 insertions(+)
 
 diff --git a/platform/ext/target/stm/common/devicetree/dts/arm/stm/stm32mp251.dtsi b/platform/ext/target/stm/common/devicetree/dts/arm/stm/stm32mp251.dtsi
-index 0ed177a12..0d402e64e 100644
+index 17bad0a42..bb9ae702f 100644
 --- a/platform/ext/target/stm/common/devicetree/dts/arm/stm/stm32mp251.dtsi
 +++ b/platform/ext/target/stm/common/devicetree/dts/arm/stm/stm32mp251.dtsi
-@@ -107,6 +107,8 @@
+@@ -109,6 +109,8 @@
  			      <&ddr_fw_pkh>,
  			      <&ca35_fw_pkh>,
  			      <&fip_edmk>,
@@ -29,7 +29,7 @@ index 0ed177a12..0d402e64e 100644
  			      <&iak>;
  		nvmem-cell-names = "implementation_id",
  				   "rpn_otp",
-@@ -119,6 +121,8 @@
+@@ -121,6 +123,8 @@
  				   "ddr_fw_pkh",
  				   "ca35_fw_pkh",
  				   "fip_edmk",
@@ -38,7 +38,7 @@ index 0ed177a12..0d402e64e 100644
  				   "iak";
  		status = "okay";
  	};
-@@ -718,6 +722,16 @@
+@@ -720,6 +724,16 @@
  				reg = <0x410 0x20>;
  			};
  
@@ -56,7 +56,7 @@ index 0ed177a12..0d402e64e 100644
  				#nvmem-cell-cells = <0>;
  				reg = <0x580 0x20>;
 diff --git a/platform/ext/target/stm/common/stm32mp2xx/secure/crypto_keys.c b/platform/ext/target/stm/common/stm32mp2xx/secure/crypto_keys.c
-index 4e5e37d00..4d2cf0d03 100644
+index 4e5e37d00..419fe998e 100644
 --- a/platform/ext/target/stm/common/stm32mp2xx/secure/crypto_keys.c
 +++ b/platform/ext/target/stm/common/stm32mp2xx/secure/crypto_keys.c
 @@ -370,6 +370,56 @@ psa_abort:
@@ -116,15 +116,7 @@ index 4e5e37d00..4d2cf0d03 100644
  #ifdef TFM_PARTITION_INITIAL_ATTESTATION
  static enum tfm_plat_err_t tfm_plat_get_iak(uint8_t *buf, size_t buf_len,
  					    size_t *key_len,
-@@ -424,6 +474,7 @@ static const tfm_plat_builtin_key_per_user_policy_t g_iak_per_user_policy[] = {
- };
- #endif /* TFM_PARTITION_INITIAL_ATTESTATION */
- 
-+
- /**
-  * @brief Table describing per-key user policies
-  *
-@@ -435,6 +486,9 @@ static const tfm_plat_builtin_key_policy_t g_builtin_keys_policy[] = {
+@@ -435,6 +485,9 @@ static const tfm_plat_builtin_key_policy_t g_builtin_keys_policy[] = {
  		.per_user_policy = NUMBER_OF_ELEMENTS_OF(g_iak_per_user_policy),
  		.policy_ptr = g_iak_per_user_policy},
  #endif /* TFM_PARTITION_INITIAL_ATTESTATION */
@@ -134,7 +126,7 @@ index 4e5e37d00..4d2cf0d03 100644
  };
  
  /**
-@@ -453,6 +507,16 @@ static const tfm_plat_builtin_key_descriptor_t g_builtin_keys_desc[] = {
+@@ -453,6 +506,16 @@ static const tfm_plat_builtin_key_descriptor_t g_builtin_keys_desc[] = {
  		.lifetime = TFM_BUILTIN_KEY_LOADER_LIFETIME,
  		.loader_key_func = tfm_plat_get_iak},
  #endif /* TFM_PARTITION_INITIAL_ATTESTATION */

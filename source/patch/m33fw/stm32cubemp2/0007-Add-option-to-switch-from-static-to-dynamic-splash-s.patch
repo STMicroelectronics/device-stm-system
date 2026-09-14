@@ -1,0 +1,270 @@
+From 10332c41f3895211d9cb0ebb85e0827a5db84282 Mon Sep 17 00:00:00 2001
+From: Nicolas LOUBOUTIN <nicolas.louboutin@st.com>
+Date: Wed, 12 Aug 2026 14:29:58 +0200
+Subject: [PATCH 7/9] Add option to switch from static to dynamic splash screen
+
+Target:
+- keep static splash screen during critical phase
+- switch to dynamic while critical boot phase has terminated
+
+Signed-off-by: Nicolas LOUBOUTIN <nicolas.louboutin@st.com>
+---
+ .../AppDriver/display_driver_system.c         | 38 ++++++++++++++++---
+ .../AppDriver/display_driver_system.c         | 38 ++++++++++++++++---
+ .../M33TD_NSAppCore/App/Inc/display_task.h    |  7 ++++
+ .../M33TD_NSAppCore/App/Src/display_task.c    | 27 +++++++++++++
+ .../M33TD_NSAppCore/Includes/display_driver.h |  1 +
+ 5 files changed, 99 insertions(+), 12 deletions(-)
+
+diff --git a/Projects/STM32MP257F-DK/Demonstrations/StarterApp_M33TD/CM33/NonSecure/FREERTOS/M33TD_NSAppCore/AppDriver/display_driver_system.c b/Projects/STM32MP257F-DK/Demonstrations/StarterApp_M33TD/CM33/NonSecure/FREERTOS/M33TD_NSAppCore/AppDriver/display_driver_system.c
+index def2dd27..e9df03c2 100644
+--- a/Projects/STM32MP257F-DK/Demonstrations/StarterApp_M33TD/CM33/NonSecure/FREERTOS/M33TD_NSAppCore/AppDriver/display_driver_system.c
++++ b/Projects/STM32MP257F-DK/Demonstrations/StarterApp_M33TD/CM33/NonSecure/FREERTOS/M33TD_NSAppCore/AppDriver/display_driver_system.c
+@@ -61,6 +61,7 @@ static void DisplayDriver_InitFramebuffers(void);
+ #if defined(SPLASH_ANIMATION_ENABLED)
+ static uint32_t DisplayDriver_GetAnimationPeriodMs(void);
+ static void DisplayDriver_AnimationTimerCallback(void *argument);
++static void DisplayDriver_SystemStartDynamicSplash(const void *param);
+ #endif
+ 
+ static int DisplayDriver_SystemInit(void);
+@@ -97,6 +98,7 @@ DisplayDriverTypeDef display_driver =
+   .get_type = DisplayDriver_SystemGetType,
+   .get_status = DisplayDriver_SystemGetStatus,
+ #if defined(SPLASH_ANIMATION_ENABLED)
++  .start_dynamic_splash = DisplayDriver_SystemStartDynamicSplash,
+   .handle_animation_frame = DisplayDriver_SystemHandleAnimationFrame,
+ #endif
+ };
+@@ -245,22 +247,46 @@ static void DisplayDriver_SystemShowSplash(const void *param)
+ #endif
+ 
+ #if defined(SPLASH_ANIMATION_ENABLED)
++  /* Static by default: dynamic animation starts only on explicit command. */
++  animation_running = false;
++#endif
++}
++
++#if defined(SPLASH_ANIMATION_ENABLED)
++/**
++  * @brief  Start dynamic splash animation at runtime.
++  */
++static void DisplayDriver_SystemStartDynamicSplash(const void *param)
++{
++  (void)param;
++
++  if ((display_active_panel == 0) || (display_active_panel->animation_frames == 0) ||
++      (display_active_panel->animation_frame_count == 0U) || (fb_size == 0U))
++  {
++    return;
++  }
++
+   if (animation_timer == NULL)
+   {
+     animation_timer = osTimerNew(DisplayDriver_AnimationTimerCallback, osTimerPeriodic, NULL, NULL);
+   }
+ 
+-  if (animation_timer != NULL)
++  if (animation_timer == NULL)
+   {
+-    animation_running = true;
+-    (void)osTimerStart(animation_timer, DisplayDriver_GetAnimationPeriodMs());
++    animation_running = false;
++    return;
+   }
+-  else
++
++  if (animation_running)
+   {
+-    animation_running = false;
++    return;
+   }
+-#endif
++
++  anim_index = (display_active_panel->animation_frame_count > 1U) ? 1U : 0U;
++  animation_running = true;
++  (void)osTimerStart(animation_timer, DisplayDriver_GetAnimationPeriodMs());
+ }
++#endif
+ 
+ /**
+   * @brief  Hide the splash screen.
+diff --git a/Projects/STM32MP257F-EV1/Demonstrations/StarterApp_M33TD/CM33/NonSecure/FREERTOS/M33TD_NSAppCore/AppDriver/display_driver_system.c b/Projects/STM32MP257F-EV1/Demonstrations/StarterApp_M33TD/CM33/NonSecure/FREERTOS/M33TD_NSAppCore/AppDriver/display_driver_system.c
+index def2dd27..e9df03c2 100644
+--- a/Projects/STM32MP257F-EV1/Demonstrations/StarterApp_M33TD/CM33/NonSecure/FREERTOS/M33TD_NSAppCore/AppDriver/display_driver_system.c
++++ b/Projects/STM32MP257F-EV1/Demonstrations/StarterApp_M33TD/CM33/NonSecure/FREERTOS/M33TD_NSAppCore/AppDriver/display_driver_system.c
+@@ -61,6 +61,7 @@ static void DisplayDriver_InitFramebuffers(void);
+ #if defined(SPLASH_ANIMATION_ENABLED)
+ static uint32_t DisplayDriver_GetAnimationPeriodMs(void);
+ static void DisplayDriver_AnimationTimerCallback(void *argument);
++static void DisplayDriver_SystemStartDynamicSplash(const void *param);
+ #endif
+ 
+ static int DisplayDriver_SystemInit(void);
+@@ -97,6 +98,7 @@ DisplayDriverTypeDef display_driver =
+   .get_type = DisplayDriver_SystemGetType,
+   .get_status = DisplayDriver_SystemGetStatus,
+ #if defined(SPLASH_ANIMATION_ENABLED)
++  .start_dynamic_splash = DisplayDriver_SystemStartDynamicSplash,
+   .handle_animation_frame = DisplayDriver_SystemHandleAnimationFrame,
+ #endif
+ };
+@@ -245,22 +247,46 @@ static void DisplayDriver_SystemShowSplash(const void *param)
+ #endif
+ 
+ #if defined(SPLASH_ANIMATION_ENABLED)
++  /* Static by default: dynamic animation starts only on explicit command. */
++  animation_running = false;
++#endif
++}
++
++#if defined(SPLASH_ANIMATION_ENABLED)
++/**
++  * @brief  Start dynamic splash animation at runtime.
++  */
++static void DisplayDriver_SystemStartDynamicSplash(const void *param)
++{
++  (void)param;
++
++  if ((display_active_panel == 0) || (display_active_panel->animation_frames == 0) ||
++      (display_active_panel->animation_frame_count == 0U) || (fb_size == 0U))
++  {
++    return;
++  }
++
+   if (animation_timer == NULL)
+   {
+     animation_timer = osTimerNew(DisplayDriver_AnimationTimerCallback, osTimerPeriodic, NULL, NULL);
+   }
+ 
+-  if (animation_timer != NULL)
++  if (animation_timer == NULL)
+   {
+-    animation_running = true;
+-    (void)osTimerStart(animation_timer, DisplayDriver_GetAnimationPeriodMs());
++    animation_running = false;
++    return;
+   }
+-  else
++
++  if (animation_running)
+   {
+-    animation_running = false;
++    return;
+   }
+-#endif
++
++  anim_index = (display_active_panel->animation_frame_count > 1U) ? 1U : 0U;
++  animation_running = true;
++  (void)osTimerStart(animation_timer, DisplayDriver_GetAnimationPeriodMs());
+ }
++#endif
+ 
+ /**
+   * @brief  Hide the splash screen.
+diff --git a/Utilities/M33TD_NSAppCore/App/Inc/display_task.h b/Utilities/M33TD_NSAppCore/App/Inc/display_task.h
+index 73b6d03e..32fe2981 100644
+--- a/Utilities/M33TD_NSAppCore/App/Inc/display_task.h
++++ b/Utilities/M33TD_NSAppCore/App/Inc/display_task.h
+@@ -42,6 +42,11 @@ struct rpmsg_endpoint;
+   */
+ #define DISPLAY_CMD_START_REBOOT_MSG  "START_REBOOT"
+ 
++/**
++  * @brief  Message string to start dynamic splash animation via RPMsg/OpenAMP.
++  */
++#define DISPLAY_CMD_START_DYNAMIC_MSG "START_DYNAMIC_SPLASH"
++
+ /**
+   * @brief  Enumeration for display task commands.
+   *
+@@ -51,6 +56,7 @@ typedef enum
+ {
+   DISPLAY_CMD_SHOW_SPLASH = 0,
+   DISPLAY_CMD_HIDE_SPLASH,
++  DISPLAY_CMD_START_DYNAMIC,
+   DISPLAY_CMD_DECODE_ANIMATION_FRAME,
+ #if OVERLAY_FEATURE_ENABLED
+   DISPLAY_CMD_SHOW_OVERLAY,
+@@ -122,6 +128,7 @@ bool DisplayTask_PostCommand(const DisplayTaskCommand_t *cmd);
+   * Expected messages:
+   * - DISPLAY_CMD_HIDE_SPLASH_MSG
+   * - DISPLAY_CMD_START_REBOOT_MSG
++  * - DISPLAY_CMD_START_DYNAMIC_MSG
+   */
+ int DisplayTask_RpmsgCallback(struct rpmsg_endpoint *ept, void *data,
+                              size_t len, uint32_t src, void *priv);
+diff --git a/Utilities/M33TD_NSAppCore/App/Src/display_task.c b/Utilities/M33TD_NSAppCore/App/Src/display_task.c
+index c5c27743..154feecc 100644
+--- a/Utilities/M33TD_NSAppCore/App/Src/display_task.c
++++ b/Utilities/M33TD_NSAppCore/App/Src/display_task.c
+@@ -82,6 +82,7 @@ static void DisplayTask_TransitionState(DisplayTaskState_t next_state)
+   * Expected messages:
+   * - DISPLAY_CMD_HIDE_SPLASH_MSG
+   * - DISPLAY_CMD_START_REBOOT_MSG
++  * - DISPLAY_CMD_START_DYNAMIC_MSG
+   */
+ int DisplayTask_RpmsgCallback(struct rpmsg_endpoint *ept, void *data,
+                              size_t len, uint32_t src, void *priv)
+@@ -112,6 +113,14 @@ int DisplayTask_RpmsgCallback(struct rpmsg_endpoint *ept, void *data,
+     return 0;
+   }
+ 
++  if (strncmp((const char *)data, DISPLAY_CMD_START_DYNAMIC_MSG,
++              sizeof(DISPLAY_CMD_START_DYNAMIC_MSG) - 1U) == 0)
++  {
++    const DisplayTaskCommand_t cmd = { .type = DISPLAY_CMD_START_DYNAMIC, .param = 0U };
++    (void)DisplayTask_PostCommand(&cmd);
++    return 0;
++  }
++
+   APP_LOG_WARN("DisplayTask", "Unknown RPMsg command");
+   return 0;
+ }
+@@ -197,6 +206,17 @@ static void DisplayTask(void *argument)
+             DisplayTask_TransitionState(DISPLAY_TASK_STATE_SPLASH);
+             display_driver.show_splash(NULL);
+           }
++          else if (cmd.type == DISPLAY_CMD_START_DYNAMIC)
++          {
++            DisplayTask_TransitionState(DISPLAY_TASK_STATE_SPLASH);
++            display_driver.show_splash(NULL);
++#if defined(SPLASH_ANIMATION_ENABLED)
++            if (display_driver.start_dynamic_splash != NULL)
++            {
++              display_driver.start_dynamic_splash(NULL);
++            }
++#endif
++          }
+ #if defined(OVERLAY_FEATURE_ENABLED)
+           else if (cmd.type == DISPLAY_CMD_SHOW_OVERLAY)
+           {
+@@ -239,6 +259,13 @@ static void DisplayTask(void *argument)
+             }
+           }
+ #if defined(SPLASH_ANIMATION_ENABLED)
++          else if (cmd.type == DISPLAY_CMD_START_DYNAMIC)
++          {
++            if (display_driver.start_dynamic_splash != NULL)
++            {
++              display_driver.start_dynamic_splash(NULL);
++            }
++          }
+           else if (cmd.type == DISPLAY_CMD_DECODE_ANIMATION_FRAME)
+           {
+             display_driver.handle_animation_frame();
+diff --git a/Utilities/M33TD_NSAppCore/Includes/display_driver.h b/Utilities/M33TD_NSAppCore/Includes/display_driver.h
+index eeeb93c2..3b4bf6de 100644
+--- a/Utilities/M33TD_NSAppCore/Includes/display_driver.h
++++ b/Utilities/M33TD_NSAppCore/Includes/display_driver.h
+@@ -85,6 +85,7 @@ typedef struct
+   DisplayType_t (*get_type)(void);
+   DisplayStatus_t (*get_status)(void);
+ #if defined(SPLASH_ANIMATION_ENABLED)
++  void (*start_dynamic_splash)(const void *param);
+   void (*handle_animation_frame)(void);
+ #endif
+ } DisplayDriverTypeDef;
+-- 
+2.34.1
+

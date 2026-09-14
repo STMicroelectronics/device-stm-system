@@ -1,0 +1,40 @@
+From f307db4c96f4aabfaaad1e9a8763b679765fd931 Mon Sep 17 00:00:00 2001
+From: Nicolas LOUBOUTIN <nicolas.louboutin@st.com>
+Date: Fri, 17 Jul 2026 09:26:18 +0200
+Subject: [PATCH 2/9] Disable button used by the CA35 in U-Boot for fastboot
+
+Signed-off-by: Nicolas LOUBOUTIN <nicolas.louboutin@st.com>
+---
+ .../CM33/NonSecure/FREERTOS/App/nsappcore_config.h              | 2 +-
+ .../CM33/NonSecure/FREERTOS/App/nsappcore_config.h              | 2 +-
+ 2 files changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/Projects/STM32MP257F-DK/Demonstrations/StarterApp_M33TD/CM33/NonSecure/FREERTOS/App/nsappcore_config.h b/Projects/STM32MP257F-DK/Demonstrations/StarterApp_M33TD/CM33/NonSecure/FREERTOS/App/nsappcore_config.h
+index 7c06384c..0b9efbf0 100644
+--- a/Projects/STM32MP257F-DK/Demonstrations/StarterApp_M33TD/CM33/NonSecure/FREERTOS/App/nsappcore_config.h
++++ b/Projects/STM32MP257F-DK/Demonstrations/StarterApp_M33TD/CM33/NonSecure/FREERTOS/App/nsappcore_config.h
+@@ -125,7 +125,7 @@
+  * Uncomment if your project requires them.
+  */
+  #define ENABLE_USERAPP_TASK         1
+- #define ENABLE_BTN_MONITOR_TASK     1
++ #define ENABLE_BTN_MONITOR_TASK     0
+  #define ENABLE_OPENAMP_TASK         1
+  #define ENABLE_FWU_MGR_TASK         1
+ 
+diff --git a/Projects/STM32MP257F-EV1/Demonstrations/StarterApp_M33TD/CM33/NonSecure/FREERTOS/App/nsappcore_config.h b/Projects/STM32MP257F-EV1/Demonstrations/StarterApp_M33TD/CM33/NonSecure/FREERTOS/App/nsappcore_config.h
+index 55072714..3c839ba7 100644
+--- a/Projects/STM32MP257F-EV1/Demonstrations/StarterApp_M33TD/CM33/NonSecure/FREERTOS/App/nsappcore_config.h
++++ b/Projects/STM32MP257F-EV1/Demonstrations/StarterApp_M33TD/CM33/NonSecure/FREERTOS/App/nsappcore_config.h
+@@ -125,7 +125,7 @@
+  * Uncomment if your project requires them.
+  */
+ #define ENABLE_USERAPP_TASK         1
+-#define ENABLE_BTN_MONITOR_TASK     1
++#define ENABLE_BTN_MONITOR_TASK     0
+ #define ENABLE_OPENAMP_TASK         1
+ #define ENABLE_FWU_MGR_TASK         1
+ 
+-- 
+2.34.1
+

@@ -1,0 +1,2833 @@
+From 6b8cc2b49a9630f00e0b15f0cd3d29c1b6c53dfc Mon Sep 17 00:00:00 2001
+From: Philippe PAGE <philippe.page@st.com>
+Date: Tue, 18 Aug 2026 14:07:38 +0200
+Subject: [PATCH 8/9] DK HDMI splash screen support
+
+---
+ .../STM32MP257F-DK/stm32mp257f_disco_bus.c    |  46 +-
+ .../STM32MP257F-DK/stm32mp257f_disco_bus.h    |  20 +-
+ .../CM33/NonSecure/Core/Inc/hdmi_video_mode.h | 124 +++
+ .../CM33/NonSecure/Core/Inc/main.h            |   4 +
+ .../CM33/NonSecure/Core/Src/main.c            | 269 ++++-
+ .../NonSecure/Core/Src/stm32mp2xx_hal_msp.c   | 107 +-
+ .../M33TD_NSAppCore/AppDriver/adv7535.c       | 998 ++++++++++++++++++
+ .../M33TD_NSAppCore/AppDriver/adv7535.h       | 144 +++
+ .../AppDriver/display_driver_system.c         |   5 +-
+ .../AppDriver/display_panel_fhd.c             |  13 +-
+ .../AppDriver/display_panel_hdmi.c            | 604 +++++++++++
+ .../StarterApp_M33TD/CMakeLists.txt           |  32 +-
+ .../M33TD_NSAppCore/App/Inc/logger_task.h     |   2 +-
+ .../M33TD_NSAppCore/App/Src/display_task.c    |   1 +
+ .../M33TD_NSAppCore/Common/display_utils.c    |  46 +-
+ .../Includes/display_panel_config.h           |   6 +
+ .../stm32mp257f-dk-cm33tdcid-ostl-rcc.dtsi    |   1 +
+ 17 files changed, 2356 insertions(+), 66 deletions(-)
+ create mode 100644 Projects/STM32MP257F-DK/Demonstrations/StarterApp_M33TD/CM33/NonSecure/Core/Inc/hdmi_video_mode.h
+ create mode 100644 Projects/STM32MP257F-DK/Demonstrations/StarterApp_M33TD/CM33/NonSecure/FREERTOS/M33TD_NSAppCore/AppDriver/adv7535.c
+ create mode 100644 Projects/STM32MP257F-DK/Demonstrations/StarterApp_M33TD/CM33/NonSecure/FREERTOS/M33TD_NSAppCore/AppDriver/adv7535.h
+ create mode 100644 Projects/STM32MP257F-DK/Demonstrations/StarterApp_M33TD/CM33/NonSecure/FREERTOS/M33TD_NSAppCore/AppDriver/display_panel_hdmi.c
+
+diff --git a/Drivers/BSP/STM32MP257F-DK/stm32mp257f_disco_bus.c b/Drivers/BSP/STM32MP257F-DK/stm32mp257f_disco_bus.c
+index 22479da5..f00c81c3 100644
+--- a/Drivers/BSP/STM32MP257F-DK/stm32mp257f_disco_bus.c
++++ b/Drivers/BSP/STM32MP257F-DK/stm32mp257f_disco_bus.c
+@@ -662,15 +662,18 @@ int32_t BSP_I2C2_DeInit(void)
+ 
+   if (I2c2InitCounter == 0U)
+   {
+-#if (USE_HAL_I2C_REGISTER_CALLBACKS == 0)
+-    I2C2_MspDeInit(&hbus_i2c2);
+-#endif /* (USE_HAL_I2C_REGISTER_CALLBACKS == 0) */
+-
+-    /* Init the I2C */
++    /* De-init the peripheral (writes I2C2->CR1) while its clock is still on and
++     * the RIF grant is still held. MspDeInit below disables the clock and
++     * releases the RIFSC/GPIO grants, so it MUST run afterwards - otherwise the
++     * HAL_I2C_DeInit register access faults (BusFault @ I2C2 base). */
+     if (HAL_I2C_DeInit(&hbus_i2c2) != HAL_OK)
+     {
+       ret = BSP_ERROR_BUS_FAILURE;
+     }
++
++#if (USE_HAL_I2C_REGISTER_CALLBACKS == 0)
++    I2C2_MspDeInit(&hbus_i2c2);
++#endif /* (USE_HAL_I2C_REGISTER_CALLBACKS == 0) */
+   }
+ 
+   return ret;
+@@ -1764,18 +1767,36 @@ static void I2C2_MspInit(I2C_HandleTypeDef *hI2c)
+     HAL_PWREx_EnableSupply(PWR_PVM_VDDIO4);
+   }
+ 
+-  if (ResMgr_Request(RESMGR_RESOURCE_RIF_RCC, RESMGR_RCC_RESOURCE(91)) == RESMGR_STATUS_ACCESS_OK)
++  /* GPIOF RCC resource index is 95 (GPIOB=91). I2C2 SCL/SDA live on PF2/PF0. */
++  if (ResMgr_Request(RESMGR_RESOURCE_RIF_RCC, RESMGR_RCC_RESOURCE(95)) == RESMGR_STATUS_ACCESS_OK)
+   {
+-    /* Enable SCL GPIO clock */
++    /* Enable SCL GPIO clock (GPIOF) */
+     BUS_I2C2_SCL_GPIO_CLK_ENABLE();
+   }
+ 
+-  if (ResMgr_Request(RESMGR_RESOURCE_RIF_RCC, RESMGR_RCC_RESOURCE(91)) == RESMGR_STATUS_ACCESS_OK)
++  if (ResMgr_Request(RESMGR_RESOURCE_RIF_RCC, RESMGR_RCC_RESOURCE(95)) == RESMGR_STATUS_ACCESS_OK)
+   {
+-    /* Enable SDA GPIO clock */
++    /* Enable SDA GPIO clock (GPIOF) */
+     BUS_I2C2_SDA_GPIO_CLK_ENABLE();
+   }
+ 
++  /* Acquire I2C2 using Resource manager (RIF). Without this grant, M33-NS
++   * accesses to the I2C2 registers are rejected by the IAC -> BusFault. */
++  if (RESMGR_STATUS_ACCESS_OK != ResMgr_Request(RESMGR_RESOURCE_RIFSC, STM32MP25_RIFSC_I2C2_ID))
++  {
++    Error_Handler();
++  }
++  /* Acquire GPIOF pin 2 (I2C2_SCL, i2c2_pins_b) using Resource manager */
++  if (RESMGR_STATUS_ACCESS_OK != ResMgr_Request(RESMGR_RESOURCE_RIF_GPIOF, RESMGR_GPIO_PIN(2)))
++  {
++    Error_Handler();
++  }
++  /* Acquire GPIOF pin 0 (I2C2_SDA, i2c2_pins_b) using Resource manager */
++  if (RESMGR_STATUS_ACCESS_OK != ResMgr_Request(RESMGR_RESOURCE_RIF_GPIOF, RESMGR_GPIO_PIN(0)))
++  {
++    Error_Handler();
++  }
++
+   /* Configure I2C CLK as alternate function */
+   gpio_init_structure.Pin               = BUS_I2C2_SCL_PIN;
+   gpio_init_structure.Mode              = GPIO_MODE_AF_OD;
+@@ -1824,9 +1845,12 @@ static void I2C2_MspDeInit(I2C_HandleTypeDef *hI2c)
+   /* Disable I2C clock */
+   BUS_I2C2_CLK_DISABLE();
+ 
+-  (void)ResMgr_Release(RESMGR_RESOURCE_RIF_GPIOB, RESMGR_GPIO_PIN(4));
+-  (void)ResMgr_Release(RESMGR_RESOURCE_RIF_GPIOB, RESMGR_GPIO_PIN(5));
++  (void)ResMgr_Release(RESMGR_RESOURCE_RIF_GPIOF, RESMGR_GPIO_PIN(0));
++  (void)ResMgr_Release(RESMGR_RESOURCE_RIF_GPIOF, RESMGR_GPIO_PIN(2));
+   (void)ResMgr_Release(RESMGR_RESOURCE_RIFSC, STM32MP25_RIFSC_I2C2_ID);
++  /* Symmetry with I2C2_MspInit: release the GPIOF clock (RCC 95) too, so A35
++   * regains full GPIOF/I2C2 RIF ownership. */
++  (void)ResMgr_Release(RESMGR_RESOURCE_RIF_RCC, RESMGR_RCC_RESOURCE(95));
+ }
+ 
+ /**
+diff --git a/Drivers/BSP/STM32MP257F-DK/stm32mp257f_disco_bus.h b/Drivers/BSP/STM32MP257F-DK/stm32mp257f_disco_bus.h
+index ad485c8c..e47e7e2a 100644
+--- a/Drivers/BSP/STM32MP257F-DK/stm32mp257f_disco_bus.h
++++ b/Drivers/BSP/STM32MP257F-DK/stm32mp257f_disco_bus.h
+@@ -94,22 +94,24 @@ typedef struct
+ #define BUS_I2C2_CLK_ENABLE()                  __HAL_RCC_I2C2_CLK_ENABLE()
+ #define BUS_I2C2_CLK_DISABLE()                 __HAL_RCC_I2C2_CLK_DISABLE()
+ 
+-#define BUS_I2C2_SCL_GPIO_CLK_ENABLE()         __HAL_RCC_GPIOB_CLK_ENABLE()
+-#define BUS_I2C2_SCL_GPIO_CLK_DISABLE()        __HAL_RCC_GPIOB_CLK_DISABLE()
++#define BUS_I2C2_SCL_GPIO_CLK_ENABLE()         __HAL_RCC_GPIOF_CLK_ENABLE()
++#define BUS_I2C2_SCL_GPIO_CLK_DISABLE()        __HAL_RCC_GPIOF_CLK_DISABLE()
+ 
+-#define BUS_I2C2_SDA_GPIO_CLK_ENABLE()         __HAL_RCC_GPIOB_CLK_ENABLE()
+-#define BUS_I2C2_SDA_GPIO_CLK_DISABLE()        __HAL_RCC_GPIOB_CLK_DISABLE()
++#define BUS_I2C2_SDA_GPIO_CLK_ENABLE()         __HAL_RCC_GPIOF_CLK_ENABLE()
++#define BUS_I2C2_SDA_GPIO_CLK_DISABLE()        __HAL_RCC_GPIOF_CLK_DISABLE()
+ 
+ #define BUS_I2C2_FORCE_RESET()                 __HAL_RCC_I2C2_FORCE_RESET()
+ #define BUS_I2C2_RELEASE_RESET()               __HAL_RCC_I2C2_RELEASE_RESET()
+ 
+-/* Definition for I2C2 Pins */
+-#define BUS_I2C2_SCL_PIN                       GPIO_PIN_5
+-#define BUS_I2C2_SCL_GPIO_PORT                 GPIOB
++/* Definition for I2C2 Pins.
++ * STM32MP257F-DK routes I2C2 to the ADV7535 HDMI bridge on PF2/PF0 (i2c2_pins_b,
++ * AF9), NOT PB5/PB4 (i2c2_pins_a). On this board PB4=ADV7535 IRQ, PB6=reset. */
++#define BUS_I2C2_SCL_PIN                       GPIO_PIN_2
++#define BUS_I2C2_SCL_GPIO_PORT                 GPIOF
+ #define BUS_I2C2_SCL_AF                        GPIO_AF9_I2C2
+ 
+-#define BUS_I2C2_SDA_PIN                       GPIO_PIN_4
+-#define BUS_I2C2_SDA_GPIO_PORT                 GPIOB
++#define BUS_I2C2_SDA_PIN                       GPIO_PIN_0
++#define BUS_I2C2_SDA_GPIO_PORT                 GPIOF
+ #define BUS_I2C2_SDA_AF                        GPIO_AF9_I2C2
+ 
+ #ifndef BUS_I2C2_FREQUENCY
+diff --git a/Projects/STM32MP257F-DK/Demonstrations/StarterApp_M33TD/CM33/NonSecure/Core/Inc/hdmi_video_mode.h b/Projects/STM32MP257F-DK/Demonstrations/StarterApp_M33TD/CM33/NonSecure/Core/Inc/hdmi_video_mode.h
+new file mode 100644
+index 00000000..65a77111
+--- /dev/null
++++ b/Projects/STM32MP257F-DK/Demonstrations/StarterApp_M33TD/CM33/NonSecure/Core/Inc/hdmi_video_mode.h
+@@ -0,0 +1,124 @@
++/**
++  ******************************************************************************
++  * @file    hdmi_video_mode.h
++  * @brief   M33 StarterApp HDMI output timing (1920x1080p, the only validated
++  *          mode on STM32MP257F-DK).
++  *
++  *          Output is 1920x1080p - 148.5 MHz pixel clock, 4 DSI lanes @ 891 Mbps.
++  *          The refresh is selected at runtime (50/60 Hz) from the sink EDID; see
++  *          the dynamic 50/60 Hz section below. The same 1024x600 splash content
++  *          is shown, centered (letterboxed) in the HDMI active area (LTDC has no
++  *          scaler).
++  *
++  *          All resolution-dependent constants live here so the LTDC (main.c),
++  *          the DSI host/PHY (main.c), the ADV7535 bridge (adv7535.c/.h) and
++  *          the panel/clock setup (display_panel_hdmi.c) stay consistent; a
++  *          mismatch between any of them prevents the sink from locking.
++  ******************************************************************************
++  */
++
++#ifndef HDMI_VIDEO_MODE_H
++#define HDMI_VIDEO_MODE_H
++
++/* Pulls in the HAL DSI enums (DSI_*_DATA_LANES, HAL_DSI_DT_*, DSI_PLL_*,
++ * DSI_WRAP_PHY_PLL_*). Guard-protected, safe against multiple inclusion. */
++#include "main.h"
++
++/* ======================================================================== */
++/*  1920x1080p60 - CEA-861 VIC 16 - 148.5 MHz - 4 DSI lanes @ 891 Mbps       */
++/* ======================================================================== */
++#define HDMI_WIDTH               1920U
++#define HDMI_HEIGHT              1080U
++#define HDMI_HSYNC                 44U
++#define HDMI_HBP                  148U
++#define HDMI_HFP                   88U
++#define HDMI_VSYNC                  5U
++#define HDMI_VBP                   36U
++#define HDMI_VFP                    4U
++
++/* ADV7535 timing-generator vertical-blanking trim (1080p). MUST be 0: the ADV
++ * internal generator is frame-locked to the incoming DSI VSYNC, so its VTOTAL
++ * has to equal the DSI VTOTAL (1125). A non-zero pad makes the generator's line
++ * counter never reach the DSI vsync -> the bridge outputs NO signal. Kept as a
++ * documented knob (0 = disabled) so the dead-end isn't re-tried. */
++#define HDMI_ADV_VBLANK_PAD         0U
++
++#define HDMI_PIXCLK_KHZ        148500U   /* LTDC pixel clock (flexgen27)       */
++#define HDMI_LANE_BYTECLK_KHZ 111375U   /* 891 Mbps / 8 (ratio 0.75 to pixel) */
++
++/* DSI D-PHY / PLL: target = 891 Mbps (byteclk 111.375MHz -> HLINE=1650 =
++ * exactly the LTDC line time 148.5MHz/2200, so the DSI and LTDC domains stay
++ * coherent and the ADV is fed at the CEA 60Hz rate).
++ *
++ * The STM DSI D-PHY register WRPCR0.NDIV field is encoded as (actual_NDIV - 2).
++ * The STM Linux driver (A35, golden ref) programs field=64 -> actual NDIV 66 ->
++ * 891 Mbps; its WRPCR0 reads 0x403. The M33 HAL writes the NDIV field DIRECTLY
++ * (no -2 offset), so a value of 66 would latch field=66 = WRPCR0=0x423 = actual
++ * NDIV 68 = ~918 Mbps.
++ *
++ * Setting 64 here makes the M33 write WRPCR0=0x403 BYTE-IDENTICAL to the working
++ * A35 -> effective 891 Mbps. Do NOT "correct" this back to 66 by spec arithmetic
++ * - the -2 field offset is the whole point; 66 overclocks the DSI. */
++#define HDMI_DSI_LANES              4U
++#define HDMI_DSI_LANES_HAL         DSI_FOUR_DATA_LANES
++#define HDMI_DSI_PHY_DATARATE      HAL_DSI_DT_900          /* ~891 Mbps bucket */
++#define HDMI_DSI_WRAP_PHY_FREQ     DSI_WRAP_PHY_PLL_500MHZ /* 445.5 MHz band   */
++#define HDMI_DSI_PLL_NDIV          64U      /* field 64 = WRPCR0=0x403 = A35 golden */
++#define HDMI_DSI_PLL_IDF           DSI_PLL_IN_DIV4
++#define HDMI_DSI_PLL_ODF           DSI_PLL_OUT_DIV1
++
++/* ------------------------------------------------------------------------ */
++/*  Derived values (mode-independent formulas)                              */
++/* ------------------------------------------------------------------------ */
++#define HDMI_PIXCLK_HZ        ((uint32_t)HDMI_PIXCLK_KHZ * 1000U)
++#define HDMI_HTOTAL           (HDMI_WIDTH  + HDMI_HSYNC + HDMI_HBP + HDMI_HFP)
++#define HDMI_VTOTAL           (HDMI_HEIGHT + HDMI_VSYNC + HDMI_VBP + HDMI_VFP)
++
++/* Pixels -> DSI lane byte-clock cycles: ceil(pixels * byteclk / pixclk).
++ * At 720p/3 lanes this is a 1:1 pass-through; at 1080p/4 lanes it scales by
++ * 0.75 (HSA 44->33, HBP 148->111, HLINE 2200->1650). */
++#define HDMI_PIX2BYTECLK(p) \
++  (uint32_t)(((uint32_t)(p) * HDMI_LANE_BYTECLK_KHZ + (HDMI_PIXCLK_KHZ - 1U)) / HDMI_PIXCLK_KHZ)
++
++/* ADV7533 pixel-clock divider written to CEC/DSI reg 0x16[6:3].
++ * Mirrors Linux clock_div_by_lanes[lanes-2] = {6,4,3} for {2,3,4} lanes:
++ *   3 lanes -> 4 (0x20 after <<3), 4 lanes -> 3 (0x18 after <<3). */
++#define HDMI_ADV_PIXCLK_DIV   ((HDMI_DSI_LANES == 4U) ? 3U : \
++                               (HDMI_DSI_LANES == 3U) ? 4U : 6U)
++
++/* ------------------------------------------------------------------------ */
++/*  Dynamic 50 / 60 Hz selection (EDID-driven) - 1080p only.                 */
++/*                                                                          */
++/*  1080p50 (CEA-861 VIC 31) is IDENTICAL to 1080p60 (VIC 16) except for the */
++/*  horizontal front porch: HFP 88 -> 528, i.e. HTOTAL 2200 -> 2640. The     */
++/*  pixel clock (148.5 MHz), the DSI link (891 Mbps, 4 lanes), the D-PHY      */
++/*  transition timers and the ENTIRE vertical timing (VTOTAL 1125) are        */
++/*  unchanged, so switching between the two is PHY-safe: only the H front      */
++/*  porch (and the values derived from it - HTOTAL, the DSI HLINE and the ADV */
++/*  raster) move. This is why 50/60 can be switched at runtime whereas the    */
++/*  720p<->1080p switch cannot (that one changes the DSI byte-clock/PHY).      */
++/*                                                                          */
++/*  Some sinks (e.g. a 50 Hz / PAL-region TV) only lock their PREFERRED 50 Hz */
++/*  native mode and stay dark on 60 Hz. auto_panel_init() reads the sink EDID */
++/*  preferred timing and selects the matching HFP at runtime; the three timing */
++/*  consumers (LTDC + DSI HLINE in main.c, ADV raster in adv7535.c) all read   */
++/*  the runtime g_hdmi_active_hfp instead of the compile-time HDMI_HFP.        */
++/*                                                                          */
++/*  Default (EDID absent / unreadable / 60 Hz preferred) == the fixed 1080p60  */
++/*  behaviour, so the already-working 60 Hz screens are unaffected.            */
++/* ------------------------------------------------------------------------ */
++#define HDMI_EDID_DYNAMIC_5060                /* enable the runtime 50/60 select */
++#define HDMI_HFP_60HZ         HDMI_HFP        /*  88 -> HTOTAL 2200 -> 60 Hz     */
++#define HDMI_HFP_50HZ         528U            /* 528 -> HTOTAL 2640 -> 50 Hz     */
++
++/* Runtime-selected H front porch (pixels). Defaults to the compile-time
++ * HDMI_HFP (60 Hz for 1080p); auto_panel_init() may raise it to HDMI_HFP_50HZ
++ * when the sink EDID preferred timing is 50 Hz. Defined in display_panel_hdmi.c,
++ * read by the LTDC (main.c), the DSI HLINE (main.c) and the ADV7535 internal
++ * timing generator (adv7535.c). */
++extern volatile uint32_t g_hdmi_active_hfp;
++
++/* HTOTAL derived from the runtime HFP (the only per-refresh horizontal delta). */
++#define HDMI_HTOTAL_DYN  (HDMI_WIDTH + HDMI_HSYNC + HDMI_HBP + g_hdmi_active_hfp)
++
++#endif /* HDMI_VIDEO_MODE_H */
+diff --git a/Projects/STM32MP257F-DK/Demonstrations/StarterApp_M33TD/CM33/NonSecure/Core/Inc/main.h b/Projects/STM32MP257F-DK/Demonstrations/StarterApp_M33TD/CM33/NonSecure/Core/Inc/main.h
+index 1cb1b979..6ed5d3aa 100644
+--- a/Projects/STM32MP257F-DK/Demonstrations/StarterApp_M33TD/CM33/NonSecure/Core/Inc/main.h
++++ b/Projects/STM32MP257F-DK/Demonstrations/StarterApp_M33TD/CM33/NonSecure/Core/Inc/main.h
+@@ -38,6 +38,10 @@ void SystemClock_Config(void);
+ #if defined(DISPLAY_PANEL_ENABLED)
+ void MX_LVDS_Init(void);
+ void MX_LTDC_Init(LTDC_ColorTypeDef Color, uint32_t format);
++#if defined(HDMI_PANEL_ENABLED)
++void MX_LTDC_Init_HDMI(LTDC_ColorTypeDef Color, uint32_t format);
++void MX_DSI_Init(void);
++#endif
+ #endif
+ #endif /* MAIN_H */
+ 
+diff --git a/Projects/STM32MP257F-DK/Demonstrations/StarterApp_M33TD/CM33/NonSecure/Core/Src/main.c b/Projects/STM32MP257F-DK/Demonstrations/StarterApp_M33TD/CM33/NonSecure/Core/Src/main.c
+index 769c7585..3e6a142e 100644
+--- a/Projects/STM32MP257F-DK/Demonstrations/StarterApp_M33TD/CM33/NonSecure/Core/Src/main.c
++++ b/Projects/STM32MP257F-DK/Demonstrations/StarterApp_M33TD/CM33/NonSecure/Core/Src/main.c
+@@ -20,6 +20,7 @@
+ #include "main.h"
+ #include "stdio.h"
+ #include "nscoreapp_init.h"
++#include "app_common.h"        /* APP_LOG_INF / APP_LOG_ERR */
+ /* USER CODE BEGIN Includes */
+ /* Add additional includes here */
+ /* USER CODE END Includes */
+@@ -31,6 +32,9 @@ LVDS_HandleTypeDef  hlvds_F;
+ LVDS_CfgTypeDef  cfg_F;
+ LVDS_PLLInitTypeDef PLLInit_F;
+ LTDC_HandleTypeDef   hLtdcHandler;
++#if defined(HDMI_PANEL_ENABLED)
++DSI_HandleTypeDef    hdsi_F;
++#endif
+ #endif
+ /* External function prototypes ----------------------------------------------*/
+ /* Private typedef -----------------------------------------------------------*/
+@@ -42,6 +46,9 @@ LTDC_HandleTypeDef   hLtdcHandler;
+ #if defined(DISPLAY_PANEL_ENABLED)
+ void MX_LVDS_Init(void);
+ void MX_LTDC_Init(LTDC_ColorTypeDef Color, uint32_t format);
++#if defined(HDMI_PANEL_ENABLED)
++void MX_DSI_Init(void);
++#endif
+ #endif
+ /* USER CODE END PFP */
+ /**
+@@ -274,7 +281,11 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
+  * This function configures the LTDC peripheral using direct register access.
+  * It uses the timing configuration from the current API and calls the LTDC MSP init.
+  */
+-void MX_LTDC_Init(LTDC_ColorTypeDef Color, uint32_t format)
++static void ltdc_configure_timing(LTDC_ColorTypeDef Color,
++                                  uint32_t width, uint32_t height,
++                                  uint32_t hsync, uint32_t hbp, uint32_t hfp,
++                                  uint32_t vsync, uint32_t vbp, uint32_t vfp,
++                                  uint32_t de_polarity)
+ {
+     hLtdcHandler.Instance = LTDC;
+ 
+@@ -282,14 +293,14 @@ void MX_LTDC_Init(LTDC_ColorTypeDef Color, uint32_t format)
+     LTDC_TypeDef *LTDCx = hLtdcHandler.Instance;
+ 
+     /* Timing and polarity values */
+-    uint32_t horizontalSync = LCD_HSYNC - 1U;
+-    uint32_t accumulatedHBP = LCD_HSYNC + LCD_HBP - 1U;
+-    uint32_t accumulatedActiveW = LCD_HSYNC + LCD_HBP + LCD_WIDTH - 1U;
+-    uint32_t totalWidth = LCD_HSYNC + LCD_HBP + LCD_WIDTH + LCD_HFP - 1U;
+-    uint32_t verticalSync = LCD_VSYNC - 1U;
+-    uint32_t accumulatedVBP = LCD_VSYNC + LCD_VBP - 1U;
+-    uint32_t accumulatedActiveH = LCD_VSYNC + LCD_VBP + LCD_HEIGHT - 1U;
+-    uint32_t totalHeigh = LCD_VSYNC + LCD_VBP + LCD_HEIGHT + LCD_VFP - 1U;
++    uint32_t horizontalSync = hsync - 1U;
++    uint32_t accumulatedHBP = hsync + hbp - 1U;
++    uint32_t accumulatedActiveW = hsync + hbp + width - 1U;
++    uint32_t totalWidth = hsync + hbp + width + hfp - 1U;
++    uint32_t verticalSync = vsync - 1U;
++    uint32_t accumulatedVBP = vsync + vbp - 1U;
++    uint32_t accumulatedActiveH = vsync + vbp + height - 1U;
++    uint32_t totalHeigh = vsync + vbp + height + vfp - 1U;
+ 
+     /* Clear timing registers before setting */
+     LTDCx->SSCR &= ~(LTDC_SSCR_VSH | LTDC_SSCR_HSW);
+@@ -298,9 +309,11 @@ void MX_LTDC_Init(LTDC_ColorTypeDef Color, uint32_t format)
+     LTDCx->TWCR &= ~(LTDC_TWCR_TOTALH | LTDC_TWCR_TOTALW);
+     LTDCx->BCCR &= ~(LTDC_BCCR_BCBLUE | LTDC_BCCR_BCGREEN | LTDC_BCCR_BCRED);
+ 
+-    /* Set polarity */
++    /* Set polarity. DE polarity is caller-selected: LVDS uses DEPOLARITY_AH
++     * (GCR_DEPOL=1, unchanged); the DSI/HDMI bridge needs DEPOL=0 to match the
++     * DSI host's active-high DE (verified against working Linux LTDC GCR). */
+     LTDCx->GCR &= ~(LTDC_GCR_HSPOL | LTDC_GCR_VSPOL | LTDC_GCR_DEPOL | LTDC_GCR_PCPOL);
+-    LTDCx->GCR |= (LTDC_HSPOLARITY_AH | LTDC_VSPOLARITY_AH | LTDC_DEPOLARITY_AH | LTDC_PCPOLARITY_IPC);
++    LTDCx->GCR |= (LTDC_HSPOLARITY_AH | LTDC_VSPOLARITY_AH | de_polarity | LTDC_PCPOLARITY_IPC);
+ 
+     /* Set Synchronization size */
+     LTDCx->SSCR = (horizontalSync << 16U) | (verticalSync);
+@@ -318,14 +331,28 @@ void MX_LTDC_Init(LTDC_ColorTypeDef Color, uint32_t format)
+     uint32_t bgColor = ((uint32_t)(Color.Green) << 8U) | ((uint32_t)(Color.Red) << 16U) | ((uint32_t)(Color.Blue));
+     LTDCx->BCCR = bgColor;
+ 
+-    /* Configure the Fifo Underrun Threshold register */
++    /* Configure the Fifo Underrun Threshold register. The LTDC issues a new DMA
++     * burst when the layer FIFO fill drops below THRE (in 64-bit words); 0 (the
++     * zero-init default of hLtdcHandler.Init) only refetches once the FIFO is
++     * empty, so any DDR read latency (e.g. the A35 booting) starves the FIFO
++     * mid-line -> garbage lines over the image. Match the Linux stm ltdc default
++     * (FUT_DFT = 128) for prefetch margin. */
+     LTDCx->FUTR &= ~(LTDC_FUTR_THRE);
+-    LTDCx->FUTR = (uint32_t)(hLtdcHandler.Init.FifoUnderThresh);
++    LTDCx->FUTR |= (128UL & LTDC_FUTR_THRE);
+ 
+     /* Enable LTDC */
+     LTDCx->GCR |= LTDC_GCR_LTDCEN;
+ }
+ 
++void MX_LTDC_Init(LTDC_ColorTypeDef Color, uint32_t format)
++{
++    (void)format;
++    ltdc_configure_timing(Color, LCD_WIDTH, LCD_HEIGHT,
++                          LCD_HSYNC, LCD_HBP, LCD_HFP,
++                          LCD_VSYNC, LCD_VBP, LCD_VFP,
++                          LTDC_DEPOLARITY_AH);
++}
++
+ /**
+  * @brief  LVDS Initialization Function
+  * @retval None
+@@ -360,6 +387,222 @@ void MX_LVDS_Init(void)
+ 
+   HAL_LVDS_Init(&hlvds_F, &cfg_F, &PLLInit_F);
+ }
++
++#if defined(HDMI_PANEL_ENABLED)
++/* HDMI output timing + DSI PHY parameters come from hdmi_video_mode.h: the only
++ * validated mode is 1920x1080p (148.5 MHz, 4 DSI lanes @ 891 Mbps); the refresh
++ * (50/60 Hz) is chosen at runtime from the sink EDID. All resolution-dependent
++ * constants (HDMI_WIDTH/HEIGHT, the H/V timings, HDMI_PIXCLK_KHZ,
++ * HDMI_LANE_BYTECLK_KHZ, HDMI_PIX2BYTECLK, and the DSI lane/PHY/PLL selectors)
++ * come from that single header so the LTDC, DSI and ADV7535 stages stay
++ * consistent. The 1024x600 splash content is centered in the active area (LTDC
++ * has no scaler). */
++#include "hdmi_video_mode.h"
++
++/**
++ * @brief  LTDC Initialization Function (HDMI path)
++ * @retval None
++ */
++void MX_LTDC_Init_HDMI(LTDC_ColorTypeDef Color, uint32_t format)
++{
++    (void)format;
++    /* HFP is runtime-selected (50/60 Hz per sink EDID); all other timing is
++     * per-mode constant. See g_hdmi_active_hfp in hdmi_video_mode.h. */
++    ltdc_configure_timing(Color, HDMI_WIDTH, HDMI_HEIGHT,
++                          HDMI_HSYNC, HDMI_HBP, g_hdmi_active_hfp,
++                          HDMI_VSYNC, HDMI_VBP, HDMI_VFP,
++                          LTDC_DEPOLARITY_AL);
++}
++
++/**
++ * @brief  DSI Initialization Function (HDMI path via ADV7535 bridge)
++ * @retval None
++ *
++ * @details
++ * Mirror of MX_LVDS_Init() for the HDMI output stage. Instead of driving the
++ * LVDS PHY, this configures the DSI host + D-PHY (3 data lanes) that feeds the
++ * ADV7535 DSI-to-HDMI bridge on the STM32MP257F-DK:
++ *
++ *     LTDC -> DSI (3 lanes) -> ADV7535 (I2C2 @0x3d) -> HDMI connector
++ *
++ * The DSI/LTDC output uses a standard 1280x720p60 (CEA-861 VIC 4) timing so
++ * the sink accepts the signal; the 1024x600 splash content is centered
++ * (letterboxed) within that active area by the LTDC layer window offset (LTDC
++ * has no scaler).
++ *
++ * NOTE: The PLL/PHY data-rate and the video-mode byte-clock timings below are
++ * HARDWARE SPECIFIC. The Linux adv7533 bridge drives 720p60 with 3 DSI lanes
++ * (adv7533_mode_fixup: <=80 MHz pixel clock -> 3 lanes), giving a 297 MHz DSI
++ * DDR clock the ADV receiver can lock to. 4 lanes at 720p (222.75 MHz) does not
++ * lock -> black screen.
++ */
++void MX_DSI_Init(void)
++{
++  DSI_PLLInitTypeDef PLLInit = {0};
++  DSI_VidCfgTypeDef  VidCfg  = {0};
++
++  APP_LOG_INF("DSI", "init: %u-lane video mode, %ux%u",
++              (unsigned)HDMI_DSI_LANES, (unsigned)HDMI_WIDTH, (unsigned)HDMI_HEIGHT);
++
++  hdsi_F.Instance = DSI;
++  __HAL_RCC_DSI_CLK_ENABLE();
++  HAL_DSI_DeInit(&hdsi_F);
++
++  /* --- DSI host / D-PHY basic configuration --- */
++  hdsi_F.Init.AutomaticClockLaneControl = DSI_AUTO_CLK_LANE_CTRL_DISABLE;
++  /* A35 golden: TX_ESC_CLK_DIVISION = (lane_mbps>>3)/20 + 1 = (891/8)/20+1 = 6,
++   * giving an LP escape clock of 111.375/6 = 18.6 MHz (<= 20 MHz spec). The old
++   * value 4 gave 27.8 MHz (out of spec) and corrupts LP<->HS signalling. */
++  hdsi_F.Init.TXEscapeCkdiv             = 6U;
++  hdsi_F.Init.NumberOfLanes             = HDMI_DSI_LANES_HAL;    /* 3 lanes @720p, 4 @1080p (Linux adv7533_mode_fixup) */
++  /* Target D-PHY lane rate: 594 Mbps @720p (3 lanes) / 891 Mbps @1080p (4 lanes).
++   * The Linux adv7533 bridge picks lanes by pixel clock so the DSI DDR clock is
++   * high enough for the ADV DSI receiver to lock; 4 lanes at 720p gives only
++   * 222.75 MHz and the sink shows a black "input not covered". See
++   * hdmi_video_mode.h for the exact per-mode parameters. */
++  hdsi_F.Init.PhyDataRate               = HDMI_DSI_PHY_DATARATE;
++
++  /* PHY PLL: reference is the DSIPHY ref clock (flexgen28) at 27 MHz. The
++   * explicit NDIV/IDF/ODF drive the actual PLL; WrapPHYFrequency selects the
++   * analog band. NOTE: the WRPCR0.NDIV field is (actual_NDIV - 2), so the
++   * PLLNDIV value programmed here is 2 below the arithmetic divider. 1080p uses
++   * PLLNDIV=64 -> WRPCR0=0x403 (== A35 golden) -> actual NDIV 66 -> 891 Mbps.
++   * See hdmi_video_mode.h for the full root-cause note. */
++  PLLInit.WrapPHYFrequency = HDMI_DSI_WRAP_PHY_FREQ;
++  PLLInit.RefClkin         = 27000U;   /* 27 MHz reference (kHz), matches flexgen28/Linux */
++  PLLInit.PLLNDIV          = HDMI_DSI_PLL_NDIV;
++  PLLInit.PLLIDF           = HDMI_DSI_PLL_IDF;
++  PLLInit.PLLODF           = HDMI_DSI_PLL_ODF;
++
++  if (HAL_DSI_Init(&hdsi_F, &PLLInit) != HAL_OK)
++  {
++    Error_Handler();
++  }
++
++  /* --- DSI video-mode configuration (HDMI output timing, per-mode) --- */
++  VidCfg.VirtualChannelID = 0U;
++  VidCfg.ColorCoding      = DSI_RGB888;
++  /* Non-burst, sync-PULSES mode with a continuous clock lane. The ADV7535 bridge
++   * only locks on sync-pulses (tested: NB_EVENTS -> HDMI "No Signal"). Burst also
++   * fails (gates lanes to LP mid-line, bridge PLL never locks). VMPUE (video-mode
++   * underflow) here is a FIFO-feed issue, not a mode issue. */
++  VidCfg.Mode             = DSI_VID_MODE_NB_PULSES;
++  VidCfg.PacketSize       = HDMI_WIDTH;
++  VidCfg.NumberOfChunks   = 0U;
++  VidCfg.NullPacketSize   = 0U;
++  VidCfg.HSPolarity       = DSI_HSYNC_ACTIVE_HIGH;
++  VidCfg.VSPolarity       = DSI_VSYNC_ACTIVE_HIGH;
++  VidCfg.DEPolarity       = DSI_DATA_ENABLE_ACTIVE_HIGH;
++
++  /* Horizontal/vertical timings.
++   * Horizontal values are converted from pixels to DSI lane byte-clock cycles
++   * (see HDMI_PIX2BYTECLK). Vertical values stay in lines. */
++  VidCfg.HorizontalSyncActive = HDMI_PIX2BYTECLK(HDMI_HSYNC);   /* 40  -> 40   */
++  VidCfg.HorizontalBackPorch  = HDMI_PIX2BYTECLK(HDMI_HBP);     /* 220 -> 220  */
++  /* HLINE uses the runtime H front porch: 60 Hz HTOTAL 2200 -> 1650 byteclk,
++   * 50 Hz HTOTAL 2640 -> 1980 byteclk. Everything else is refresh-independent. */
++  VidCfg.HorizontalLine       =
++      HDMI_PIX2BYTECLK(HDMI_HSYNC + HDMI_HBP + HDMI_WIDTH + g_hdmi_active_hfp);
++  VidCfg.VerticalSyncActive   = HDMI_VSYNC;
++  VidCfg.VerticalBackPorch    = HDMI_VBP;
++  VidCfg.VerticalFrontPorch   = HDMI_VFP;
++  VidCfg.VerticalActive       = HDMI_HEIGHT;
++
++  /* Match A35 golden dw-mipi-dsi: VID_MODE_CFG = ENABLE_LOW_POWER (0x3F00) i.e.
++   * LP enabled in ALL blanking periods (VSA/VBP/VFP/VACT/HBP/HFP). The data lanes
++   * drop to LP between lines and re-enter HS for each active line; this is the
++   * standard DSI video-mode the ADV7535 receiver locks to. (The previous
++   * "force continuous HS / VMCR=0" was a workaround from the overclocked era and
++   * is NOT what Linux does - it leaves the ADV mis-sampling at line edges.)
++   * NB: LP-in-blanking REQUIRES the D-PHY LP<->HS transition timers below
++   * (HAL_DSI_ConfigPhyTimer) and the <=20 MHz escape clock above. */
++  VidCfg.LPCommandEnable            = DSI_LP_COMMAND_DISABLE;
++  VidCfg.LPHorizontalFrontPorchEnable = DSI_LP_HFP_ENABLE;
++  VidCfg.LPHorizontalBackPorchEnable  = DSI_LP_HBP_ENABLE;
++  VidCfg.LPVerticalActiveEnable       = DSI_LP_VACT_ENABLE;
++  VidCfg.LPVerticalFrontPorchEnable   = DSI_LP_VFP_ENABLE;
++  VidCfg.LPVerticalBackPorchEnable    = DSI_LP_VBP_ENABLE;
++  VidCfg.LPVerticalSyncActiveEnable   = DSI_LP_VSYNC_ENABLE;
++
++  if (HAL_DSI_ConfigVideoMode(&hdsi_F, &VidCfg) != HAL_OK)
++  {
++    Error_Handler();
++  }
++
++  /* D-PHY HS<->LP transition timers - A35 golden dw-mipi-dsi programs these from
++   * its hstt table (hstt_phy_141_table) indexed by lane rate; 891 Mbps selects
++   * the 900 bucket: clk_lp2hs=115 clk_hs2lp=58 data_lp2hs=88 data_hs2lp=35
++   * (lane-byte-clock cycles), plus MAX_RD=10000 and PHY_STOP_WAIT_TIME=0x20.
++   * The stock MX_DSI_Init never called this, leaving CLTCR/DLTCR/PCONFR at 0 ->
++   * every per-line LP->HS transition was mistimed -> the ADV mis-sampled the
++   * leading HS bits, seen as sparkle around colour transitions. */
++  {
++    DSI_PHY_TimerTypeDef PhyTimers = {0};
++    PhyTimers.ClockLaneHS2LPTime  = 58U;
++    PhyTimers.ClockLaneLP2HSTime  = 115U;
++    PhyTimers.DataLaneHS2LPTime   = 35U;
++    PhyTimers.DataLaneLP2HSTime   = 88U;
++    PhyTimers.DataLaneMaxReadTime = 10000U;
++    PhyTimers.StopWaitTime        = 0x20U;
++    if (HAL_DSI_ConfigPhyTimer(&hdsi_F, &PhyTimers) != HAL_OK)
++    {
++      Error_Handler();
++    }
++  }
++
++  /* Protocol flow control - A35 golden PCKHDL_CFG = CRC_RX | ECC_RX | BTA only.
++   * The ADV7533/35 bridge attaches with MIPI_DSI_MODE_NO_EOT_PACKET, so the DWC
++   * DSI core CLEARS EOTP_TX (dw_mipi_dsi_packet_handler_config). EoTp packets
++   * appended after each HS burst mis-frame the ADV DSI receiver on strict sinks
++   * (Panasonic TV blanks; the HP monitor tolerated it). Match golden: NO EoTp. */
++  if (HAL_DSI_ConfigFlowControl(&hdsi_F,
++        DSI_FLOW_CONTROL_CRC_RX | DSI_FLOW_CONTROL_ECC_RX |
++        DSI_FLOW_CONTROL_BTA) != HAL_OK)
++  {
++    Error_Handler();
++  }
++
++  /* Runtime dump of the DSI HOST video registers actually latched by the HAL, for
++   * a byte-for-byte compare against Linux dw-mipi-dsi-stm (devmem 0x48000000+off).
++   * Direct printf: synchronous, survives the post-copro window where the async
++   * LoggerTask no longer drains. Offsets match CMSIS DSI_TypeDef / the DWC core:
++   *   VHSACR 0x048  VHBPCR 0x04C  VLCR 0x050  VVSACR 0x054  VVBPCR 0x058
++   *   VVFPCR 0x05C  VVACR 0x060   VMCR 0x038  VPCR 0x03C   VCCR 0x040  VNPCR 0x044
++   *   MCR 0x034  CLCR 0x094  PCONFR 0x0A4  PSR 0x0B0  WCFGR 0x400  WCR 0x404
++   *   WRPCR0 0x434 WRPCR1 0x438 WRPCR2 0x43C WRPSR0 0x440 WRPSR1 0x444
++   * The *CCR "current"/shadow copies (0x148..0x160) show what the shadow FSM is
++   * actually driving this frame (item 3: if VLCR != VLCCR the shadow didn't load). */
++  {
++    DSI_TypeDef *d = hdsi_F.Instance;
++    APP_LOG_DBG("DSI", "host H: VHSACR=%lu VHBPCR=%lu VLCR=%lu (byteclk)",
++           (unsigned long)d->VHSACR, (unsigned long)d->VHBPCR, (unsigned long)d->VLCR);
++    APP_LOG_DBG("DSI", "host V: VVSACR=%lu VVBPCR=%lu VVFPCR=%lu VVACR=%lu (lines)",
++           (unsigned long)d->VVSACR, (unsigned long)d->VVBPCR,
++           (unsigned long)d->VVFPCR, (unsigned long)d->VVACR);
++    APP_LOG_DBG("DSI", "shadow: VHSACCR=%lu VHBPCCR=%lu VLCCR=%lu VVACCR=%lu",
++           (unsigned long)d->VHSACCR, (unsigned long)d->VHBPCCR,
++           (unsigned long)d->VLCCR, (unsigned long)d->VVACCR);
++    APP_LOG_DBG("DSI", "mode: VMCR=0x%08lx VPCR=0x%08lx VCCR=0x%08lx VNPCR=0x%08lx MCR=0x%08lx",
++           (unsigned long)d->VMCR, (unsigned long)d->VPCR, (unsigned long)d->VCCR,
++           (unsigned long)d->VNPCR, (unsigned long)d->MCR);
++    APP_LOG_DBG("DSI", "phy: CLCR=0x%08lx PCONFR=0x%08lx PSR=0x%08lx WCFGR=0x%08lx WCR=0x%08lx",
++           (unsigned long)d->CLCR, (unsigned long)d->PCONFR, (unsigned long)d->PSR,
++           (unsigned long)d->WCFGR, (unsigned long)d->WCR);
++    APP_LOG_DBG("DSI", "tmr: CLTCR=0x%08lx DLTCR=0x%08lx DLTRCR=0x%08lx PCR=0x%08lx CCR=0x%08lx",
++           (unsigned long)d->CLTCR, (unsigned long)d->DLTCR, (unsigned long)d->DLTRCR,
++           (unsigned long)d->PCR, (unsigned long)d->CCR);
++    APP_LOG_DBG("DSI", "pll: WRPCR0=0x%08lx WRPCR1=0x%08lx WRPCR2=0x%08lx WRPSR0=0x%08lx WRPSR1=0x%08lx",
++           (unsigned long)d->WRPCR0, (unsigned long)d->WRPCR1, (unsigned long)d->WRPCR2,
++           (unsigned long)d->WRPSR0, (unsigned long)d->WRPSR1);
++  }
++
++  APP_LOG_DBG("DSI", "host + video mode configured (HSA=%lu HBP=%lu HLINE=%lu byteclk)",
++              (unsigned long)VidCfg.HorizontalSyncActive,
++              (unsigned long)VidCfg.HorizontalBackPorch,
++              (unsigned long)VidCfg.HorizontalLine);
++}
++#endif /* HDMI_PANEL_ENABLED */
++
+ #endif
+ 
+ /**
+diff --git a/Projects/STM32MP257F-DK/Demonstrations/StarterApp_M33TD/CM33/NonSecure/Core/Src/stm32mp2xx_hal_msp.c b/Projects/STM32MP257F-DK/Demonstrations/StarterApp_M33TD/CM33/NonSecure/Core/Src/stm32mp2xx_hal_msp.c
+index 246cce38..411d99af 100644
+--- a/Projects/STM32MP257F-DK/Demonstrations/StarterApp_M33TD/CM33/NonSecure/Core/Src/stm32mp2xx_hal_msp.c
++++ b/Projects/STM32MP257F-DK/Demonstrations/StarterApp_M33TD/CM33/NonSecure/Core/Src/stm32mp2xx_hal_msp.c
+@@ -21,6 +21,7 @@
+ /* Includes ------------------------------------------------------------------*/
+ #include "main.h"
+ #include "stm32mp2xx_hal.h"
++#include "app_common.h"        /* APP_LOG_INF */
+ 
+ /** @addtogroup STM32MP2xx_HAL_Driver
+   * @{
+@@ -171,8 +172,112 @@ void HAL_LVDS_MspDeInit(LVDS_HandleTypeDef* hlvds)
+ 	__HAL_RCC_LTDC_FORCE_RESET();
+ 	__HAL_RCC_LTDC_RELEASE_RESET();
+ }
+-#endif
+ 
++#if defined(HDMI_PANEL_ENABLED)
++/**
++  * @brief  DSI MSP Initialization (HDMI path via ADV7535 bridge)
++  * @param  hdsi DSI handle pointer
++  * @retval None
++  *
++  * @details
++  * Provides the low-level clocking and reset for the DSI host used on the HDMI
++  * output chain (LTDC -> DSI -> ADV7535). This mirrors HAL_LVDS_MspInit() but
++  * targets the DSI block:
++  *   - configures the DSI D-PHY reference clock (flexgen channel DSIPHY);
++  *   - enables + resets the shared LTDC (no LVDS MSP runs on the HDMI path);
++  *   - enables + resets the DSI peripheral.
++  *
++  * NOTE: The DSI D-PHY reference is PLL8/22 = 27 MHz, the SAME PLL8 that feeds
++  * the LTDC pixel clock, so the DSI and LTDC domains stay frequency-coherent
++  * (matches the A35/Linux clk tree: clk_phy_dsi = flexgen28 = PLL8/22 = 27 MHz
++  * and matches MX_DSI_Init()'s PLLInit.RefClkin = 27000).
++  */
++void HAL_DSI_MspInit(DSI_HandleTypeDef* hdsi)
++{
++	RCC_PeriphCLKInitTypeDef periphClk = {0};
++
++	(void)hdsi;
++
++	/* Configure the DSI D-PHY reference clock (crossbar channel DSIPHY).
++	 * PLL8 (594 MHz) / 22 = 27 MHz reference (17..27 MHz range). Same PLL8 as the
++	 * LTDC pixel clock below -> DSI byteclk and LTDC pixel clock are coherent
++	 * (matches A35/Linux flexgen28 = PLL8/22 = 27 MHz). */
++	periphClk.XBAR_Channel = RCC_PERIPHCLK_DSIPHY;
++	periphClk.XBAR_ClkSrc  = RCC_XBAR_CLKSRC_PLL8;
++	periphClk.Div          = 22U;
++	if (HAL_RCCEx_PeriphCLKConfig(&periphClk) != HAL_OK)
++	{
++		Error_Handler();
++	}
++
++	/* Configure the LTDC pixel clock (crossbar channel LTDC). On the LVDS path
++	 * the LVDS PHY PLL feeds the LTDC, but on the DSI/HDMI path nothing does, so
++	 * the LTDC would never scan out -> DSI sends no video -> HDMI "No Signal".
++	 * PLL8 (594 MHz) / 8 = 74.25 MHz = the 720p60 pixel clock. */
++	periphClk.XBAR_Channel = RCC_PERIPHCLK_LTDC;
++	periphClk.XBAR_ClkSrc  = RCC_XBAR_CLKSRC_PLL8;
++	periphClk.Div          = 8U;
++	if (HAL_RCCEx_PeriphCLKConfig(&periphClk) != HAL_OK)
++	{
++		Error_Handler();
++	}
++
++	/* Enable + reset the shared LTDC (the HDMI path does not run LVDS MSP). */
++	__HAL_RCC_LTDC_CLK_ENABLE();
++	__HAL_RCC_LTDC_FORCE_RESET();
++	__HAL_RCC_LTDC_RELEASE_RESET();
++
++	/* Enable + reset the DSI peripheral. */
++	__HAL_RCC_DSI_CLK_ENABLE();
++	__HAL_RCC_DSI_FORCE_RESET();
++	__HAL_RCC_DSI_RELEASE_RESET();
++
++	APP_LOG_INF("DSI", "MSP: DSIPHY ref (PLL8/22=27MHz) + LTDC px-clk (PLL8) + LTDC/DSI reset done");
++
++	/* ---- Runtime read-back of the ACTUAL latched clock tree ----------------
++	 * The flexgen channels are secure/SCMI-owned, so the NS HAL_RCCEx writes
++	 * above are RIF-dropped. These reads come straight from the RCC XBAR/PREDIV/
++	 * FINDIV registers, i.e. what TF-M really programmed. This is the ground
++	 * truth for clock coherency: DSIPHY ref MUST read 27000000 Hz
++	 * and LTDC px-clk 148500000 Hz for the DSI/LTDC domains to be coherent.
++	 * XBAR sel: PLL4=0 PLL5=1 PLL6=2 PLL7=3 PLL8=4. Effective div = FINDIV+1
++	 * (PREDIV+1 acts as a numerator in the flexgen path). */
++	{
++		uint32_t dphy_sel = RCC->XBARxCFGR[RCC_PERIPHCLK_DSIPHY] & RCC_XBARxCFGR_XBARxSEL_Msk;
++		uint32_t dphy_pre = RCC->PREDIVxCFGR[RCC_PERIPHCLK_DSIPHY] & RCC_PREDIVxCFGR_PREDIVx_Msk;
++		uint32_t dphy_fin = RCC->FINDIVxCFGR[RCC_PERIPHCLK_DSIPHY] & RCC_FINDIVxCFGR_FINDIVx_Msk;
++		uint32_t ltdc_sel = RCC->XBARxCFGR[RCC_PERIPHCLK_LTDC]     & RCC_XBARxCFGR_XBARxSEL_Msk;
++		uint32_t ltdc_pre = RCC->PREDIVxCFGR[RCC_PERIPHCLK_LTDC]   & RCC_PREDIVxCFGR_PREDIVx_Msk;
++		uint32_t ltdc_fin = RCC->FINDIVxCFGR[RCC_PERIPHCLK_LTDC]   & RCC_FINDIVxCFGR_FINDIVx_Msk;
++
++		APP_LOG_DBG("DSI", "CLK rb: PLL8=%lu Hz",
++		            (unsigned long)HAL_RCCEx_GetPLL8ClockFreq());
++		APP_LOG_DBG("DSI", "CLK rb: DSIPHY(fg28) sel=%lu pre+1=%lu fin+1=%lu -> %lu Hz (expect 27000000)",
++		            (unsigned long)dphy_sel, (unsigned long)(dphy_pre + 1U), (unsigned long)(dphy_fin + 1U),
++		            (unsigned long)HAL_RCCEx_GetPeriphCLKFreq(RCC_PERIPHCLK_DSIPHY));
++		APP_LOG_DBG("DSI", "CLK rb: LTDC(fg27)   sel=%lu pre+1=%lu fin+1=%lu -> %lu Hz (expect 148500000)",
++		            (unsigned long)ltdc_sel, (unsigned long)(ltdc_pre + 1U), (unsigned long)(ltdc_fin + 1U),
++		            (unsigned long)HAL_RCCEx_GetPeriphCLKFreq(RCC_PERIPHCLK_LTDC));
++	}
++}
++
++/**
++  * @brief  DSI MSP De-Initialization
++  * @param  hdsi DSI handle pointer
++  * @retval None
++  */
++void HAL_DSI_MspDeInit(DSI_HandleTypeDef* hdsi)
++{
++	(void)hdsi;
++
++	__HAL_RCC_DSI_FORCE_RESET();
++	__HAL_RCC_DSI_RELEASE_RESET();
++
++	__HAL_RCC_LTDC_FORCE_RESET();
++	__HAL_RCC_LTDC_RELEASE_RESET();
++}
++#endif /* HDMI_PANEL_ENABLED */
++#endif
+ 
+ /**
+   * @}
+diff --git a/Projects/STM32MP257F-DK/Demonstrations/StarterApp_M33TD/CM33/NonSecure/FREERTOS/M33TD_NSAppCore/AppDriver/adv7535.c b/Projects/STM32MP257F-DK/Demonstrations/StarterApp_M33TD/CM33/NonSecure/FREERTOS/M33TD_NSAppCore/AppDriver/adv7535.c
+new file mode 100644
+index 00000000..737cb35f
+--- /dev/null
++++ b/Projects/STM32MP257F-DK/Demonstrations/StarterApp_M33TD/CM33/NonSecure/FREERTOS/M33TD_NSAppCore/AppDriver/adv7535.c
+@@ -0,0 +1,998 @@
++/**
++  ******************************************************************************
++  * @file    adv7535.c
++  * @author  MCD Application Team
++  * @brief   Minimal ADV7535 (MIPI-DSI to HDMI bridge) driver implementation.
++  ******************************************************************************
++  * @attention
++  *
++  * Copyright (c) 2025 STMicroelectronics.
++  * All rights reserved.
++  *
++  * This software is licensed under terms that can be found in the LICENSE file
++  * in the root directory of this software component.
++  * If no LICENSE file comes with this software, it is provided AS-IS.
++  *
++  ******************************************************************************
++  */
++
++/* Includes ------------------------------------------------------------------*/
++#include "adv7535.h"
++#include "main.h"                 /* HAL, stm32mp257f_disco.h */
++#include "stm32mp257f_disco_bus.h"/* BSP_I2C2_* */
++#include "app_common.h"           /* APP_LOG_INF / APP_LOG_ERR */
++
++/* Private defines -----------------------------------------------------------*/
++/* The ST BSP I2C helpers expect the 8-bit (left-shifted) device address. */
++#define ADV7535_I2C_ADDR8(a7)     ((uint16_t)((a7) << 1))
++
++/* ADV7535 reset line: DK schematic / device-tree => reset-gpios <&gpiob 6>,
++ * GPIO_ACTIVE_LOW. VALIDATE bank/pin ownership (RIF) on your board. */
++#define ADV7535_RESET_PORT        GPIOB
++#define ADV7535_RESET_PIN         GPIO_PIN_6
++
++/* ADV7535 main-map status register carrying HPD / monitor-sense. */
++#define ADV7535_REG_STATUS        0x42U
++#define ADV7535_STATUS_HPD_MASK   0x40U   /* bit6: Hot Plug Detect state */
++#define ADV7535_STATUS_MSEN_MASK  0x20U   /* bit5: Monitor-sense state   */
++
++/* Power / HPD-override registers (main map). The ADV7535 only drives a valid
++ * HPD state in STATUS[6] once the chip is powered up AND the HPD-override bit
++ * is set. Mirrors the Linux adv7511/adv7535 DRM bridge driver
++ * (__adv7511_power_on / adv7511_detect: "adv7535 require to enable HPD
++ * Override bit for proper HPD"). Without this, a connected sink reads back as
++ * status=0x30 (monitor-sense set, HPD clear). */
++#define ADV7535_REG_POWER           0x41U
++#define ADV7535_POWER_UP            0x10U /* clear power-down (bit6=0)          */
++#define ADV7535_POWER_DOWN_MASK     0x40U /* bit6: 1=power-down, 0=powered up   */
++#define ADV7535_REG_POWER2          0xD6U
++/* 0xD6[7:6] = HPD source select. NONE (0xC0) makes the ADV ignore the physical
++ * HPD pin and drive TMDS unconditionally - required for sinks (e.g. Panasonic)
++ * that assert HPD slowly; matches Linux __adv7511_power_on (HPD_SRC_NONE). Using
++ * only bit6 (=HPD_SRC_HPD) obeys the pin and keeps output OFF while HPD is low. */
++#define ADV7535_POWER2_HPD_SRC_MASK 0xC0U
++#define ADV7535_POWER2_HPD_SRC_NONE 0xC0U
++#define ADV7535_HPD_SETTLE_MS       20U   /* let HPD circuitry settle before read */
++#define ADV7535_HPD_POLL_TRIES       6U   /* quick msen/HPD accept (6x20ms=120ms); EDID is the authority */
++#define ADV7535_HPD_REPOWER_EVERY    5U   /* re-assert power-up/override every N polls */
++
++/* Cold power-on: the ADV7535's own supply + I2C logic can take time to answer
++ * after board power is applied, so its main map may not ACK on the first probe.
++ * Retry the readiness check (re-pulsing reset once midway) before concluding the
++ * bridge is absent, otherwise a slow cold boot picks the wrong LVDS/HDMI output. */
++#define ADV7535_I2C_READY_TRIES     20U   /* 20x10ms = 200ms for the bus to answer */
++#define ADV7535_I2C_READY_DELAY_MS  10U
++
++/* EDID-based sink presence probe. With HPD-override set (mandatory for ADV7535),
++ * STATUS[6] HPD is forced and monitor-sense (msen) is slow/unreliable on a cold
++ * power cycle (observed status=0x10, msen=0 with a monitor attached). The sink's
++ * EDID EEPROM is powered from the source's +5V (readable even in sink standby),
++ * so a successful DDC EDID fetch is the dependable "display attached" signal.
++ * Registers below are on the ADV main map (mirrors Linux adv7511 EDID read). */
++#define ADV7535_REG_INT0            0x96U
++#define ADV7535_INT0_EDID_READY     0x04U /* bit2: EDID segment read complete   */
++#define ADV7535_REG_INT1            0x97U
++#define ADV7535_INT1_DDC_ERROR      0x80U /* bit7: DDC/EDID transfer failed      */
++#define ADV7535_REG_EDID_SEGMENT    0xC4U /* write => trigger EDID segment fetch */
++#define ADV7535_REG_EDID_I2C_ADDR   0x43U /* I2C addr the EDID buffer answers on */
++#define ADV7535_EDID_POLL_MS        30U
++#define ADV7535_EDID_TRIES           8U   /* ~240ms for the sink DDC/EDID fetch  */
++
++/* Cold-boot the monitor's HDMI link (Rx-sense termination + DDC/EEPROM +5V) can
++ * come up hundreds of ms to a couple of seconds AFTER the fast-booting M33 first
++ * probes, so a one-shot probe intermittently reports "no sink" and mis-selects
++ * LVDS. Re-run the full msen+EDID probe over a bounded window, exiting instantly
++ * on the first positive. A genuinely absent sink consumes the whole window. */
++#define ADV7535_DETECT_ROUNDS        8U   /* ~8 x (msen 120ms + EDID 240ms) ~ 2.9s worst case */
++
++
++
++/* Private types -------------------------------------------------------------*/
++typedef struct
++{
++  uint8_t reg;
++  uint8_t val;
++} adv7535_reg_t;
++
++/* Private variables ---------------------------------------------------------*/
++static bool adv7535_bus_ready = false;
++/* Set once the reset line has been physically toggled. Guards against a second
++ * (redundant) reset from ADV7535_Init after the HPD probe already reset the
++ * bridge: by then the A35 copro may own GPIOB PB6 and the request would fail. */
++static bool adv7535_reset_done = false;
++
++/* ----------------------------------------------------------------------------
++ * ADV7535 register bring-up tables.
++ *
++ * These mirror the ADI programming guide and the Linux adv7533/adv7535 DRM
++ * bridge driver for a DSI video-mode input. Every value here is HARDWARE
++ * SPECIFIC: keep them in sync with the DSI byte-clock and the video timing
++ * programmed in MX_DSI_Init(). VALIDATE on the bench before production.
++ * -------------------------------------------------------------------------- */
++
++/* Main map (@0x3d): fixed "must-write" registers + power-up. */
++static const adv7535_reg_t adv7535_main_init[] =
++{
++  { 0x41, 0x10 },   /* Power-up (clear power-down bit6)                       */
++  { 0x16, 0x20 },   /* Linux adv7533_fixed_registers: 0x16=0x20 (color-depth bit5) */
++  { 0x9A, 0xE0 },   /* Fixed register                               VALIDATE */
++  { 0xBA, 0x70 },   /* Fixed register                               VALIDATE */
++  { 0xDE, 0x82 },   /* Fixed register                               VALIDATE */
++  { 0xE4, 0x40 },   /* Fixed register                               VALIDATE */
++  { 0xE5, 0x80 },   /* Fixed register                               VALIDATE */
++  { 0x17, 0x00 },   /* Aspect ratio / sync: 16:9, AH pols                    */
++
++  /* Output stage matched byte-for-byte to a register dump captured from the
++   * working Linux/DRM adv7533 path driving this monitor at 720p (accepted).
++   * KEY: 0xAF must be 0x16 (HDMI mode bit1 + fixed bit4) - our earlier 0x06
++   * cleared bit4 and the monitor rejected it ("input not covered"). The proven
++   * signal carries a valid AVI InfoFrame with VIC=0 (this monitor accepts a
++   * valid 720p timing without a nonzero VIC; the chip auto-detects VIC into the
++   * read-only 0x3d anyway). Checksum 0x6d = 0x100-(0x82+0x02+0x0D+DB1..DB13),
++   * with DB1=0x02 and DB2..DB13=0 (DB5..DB13 are 0 at power-up). */
++  { 0x52, 0x02 },   /* AVI InfoFrame version = 2                              */
++  { 0x53, 0x0D },   /* AVI InfoFrame length = 13                              */
++  { 0x54, 0x6D },   /* AVI InfoFrame checksum (for DB1=0x02, DB2..DB13=0)     */
++  { 0x55, 0x02 },   /* AVI DB1: RGB, underscan                                */
++  { 0x56, 0x00 },   /* AVI DB2: no colorimetry / aspect                       */
++  { 0x57, 0x00 },   /* AVI DB3                                                */
++  { 0x58, 0x00 },   /* AVI DB4: VIC=0 (monitor accepts; chip auto -> 0x3d)    */
++  { 0x44, 0x10 },   /* PacketEnable1 bit4: enable AVI InfoFrame transmission  */
++  { 0xAF, 0x16 },   /* HDMI mode (bit1) + fixed bit4 (matches working dump)   */
++};
++
++/* CEC/DSI map (@0x3c): fixed "must-write" registers. Mirrors the Linux
++ * adv7533_cec_fixed_registers. Lane count, the internal timing generator and
++ * the HDMI enable are written separately in adv7535_program_dsi() because they
++ * depend on the active video mode. */
++static const adv7535_reg_t adv7535_cec_fixed[] =
++{
++  { 0x15, 0xD0 },
++  { 0x17, 0xD0 },
++  { 0x24, 0x20 },
++  { 0x57, 0x11 },
++  { 0x05, 0xC8 },
++};
++
++/* HDMI output video timing driving the ADV7535 INTERNAL timing generator.
++ * MUST match the DSI video timing programmed in MX_DSI_Init() (main.c):
++ * CEA-861 1920x1080p60 (VIC 16). Using the internal generator (as the Linux
++ * adv7533 driver does by default: use_timing_gen=true, no
++ * adi,disable-timing-generator in the DK device tree) makes the bridge
++ * regenerate HDMI timing from these exact values instead of relying on the raw
++ * DSI stream timing. */
++/* ADV7533 internal timing generator values (HDMI/pixel domain, NOT DSI byte
++ * clock). Derived from the compile-time mode in hdmi_video_mode.h so 720p and
++ * 1080p stay consistent with the LTDC/DSI stages. */
++#define ADV_HDMI_HTOTAL   HDMI_HTOTAL   /* WIDTH  + HFP + HSW + HBP */
++#define ADV_HDMI_HSW      HDMI_HSYNC
++#define ADV_HDMI_HFP      HDMI_HFP
++#define ADV_HDMI_HBP      HDMI_HBP
++/* Vertical totals for the ADV internal generator. HDMI_ADV_VBLANK_PAD is 0: the
++ * generator is frame-locked to the incoming DSI VSYNC, so its VTOTAL must equal
++ * the DSI VTOTAL. LTDC/DSI totals are unchanged. */
++#define ADV_HDMI_VTOTAL   (HDMI_VTOTAL + HDMI_ADV_VBLANK_PAD)
++#define ADV_HDMI_VSW      HDMI_VSYNC
++#define ADV_HDMI_VFP      HDMI_VFP
++#define ADV_HDMI_VBP      (HDMI_VBP + HDMI_ADV_VBLANK_PAD)
++
++/* Private function prototypes -----------------------------------------------*/
++static void adv7535_reset(void);
++static void adv7535_power_up_hpd_sense(void);
++static bool adv7535_probe_edid(uint8_t *last_i0, uint8_t *last_i1);
++static int  adv7535_write(uint16_t addr7, uint8_t reg, uint8_t val);
++static int  adv7535_write_table(uint16_t addr7, const adv7535_reg_t *tbl, uint32_t n);
++static int  adv7535_read(uint16_t addr7, uint8_t reg, uint8_t *val);
++static int  adv7535_program_dsi(void);
++
++/* Private functions ---------------------------------------------------------*/
++
++/**
++  * @brief  Toggle the ADV7535 reset line (active-low) to bring the chip up.
++  */
++static void adv7535_reset(void)
++{
++  GPIO_InitTypeDef gpio = {0};
++  bool rcc_held = false;
++
++  /* Acquire GPIOB clock + pin 6 via the resource manager (RIF), mirroring the
++   * LVDS MSP arbitration pattern. GPIOB RCC resource index is 91. */
++  if (ResMgr_Request(RESMGR_RESOURCE_RIFSC, RESMGR_RCC_RESOURCE(91)) == RESMGR_STATUS_ACCESS_OK)
++  {
++    rcc_held = true;
++    __HAL_RCC_GPIOB_CLK_ENABLE();
++  }
++
++  if (ResMgr_GPIO_Request(RESMGR_RESOURCE_RIF_GPIOB, ADV7535_RESET_PIN) != RESMGR_STATUS_ACCESS_OK)
++  {
++    /* PB6 may already be owned by the A35 (Linux adv7535 reset gpio) once the
++     * copro has started. Skip the physical reset rather than hang forever in
++     * Error_Handler(); the bridge is reprogrammed deterministically anyway. */
++    APP_LOG_WARN("ADV7535", "reset skipped: PB6 not grantable (A35 owns GPIOB?)");
++    if (rcc_held)
++    {
++      ResMgr_Release(RESMGR_RESOURCE_RIFSC, RESMGR_RCC_RESOURCE(91));
++    }
++    return;
++  }
++
++  gpio.Pin   = ADV7535_RESET_PIN;
++  gpio.Mode  = GPIO_MODE_OUTPUT_PP;
++  gpio.Pull  = GPIO_NOPULL;
++  gpio.Speed = GPIO_SPEED_FREQ_LOW;
++  HAL_GPIO_Init(ADV7535_RESET_PORT, &gpio);
++
++  /* Assert reset (active low), hold, then release. Timings per datasheet. */
++  HAL_GPIO_WritePin(ADV7535_RESET_PORT, ADV7535_RESET_PIN, GPIO_PIN_RESET);
++  HAL_Delay(10);
++  HAL_GPIO_WritePin(ADV7535_RESET_PORT, ADV7535_RESET_PIN, GPIO_PIN_SET);
++  HAL_Delay(10);   /* >= 5 ms before first I2C access (VALIDATE)             */
++
++  /* Release the RIF resources; the configured output level is latched. */
++  ResMgr_GPIO_Release(RESMGR_RESOURCE_RIF_GPIOB, ADV7535_RESET_PIN);
++  if (rcc_held)
++  {
++    ResMgr_Release(RESMGR_RESOURCE_RIFSC, RESMGR_RCC_RESOURCE(91));
++  }
++  adv7535_reset_done = true;
++}
++
++/**
++  * @brief  Power the ADV7535 up with HPD-override so STATUS[6]/msen become valid.
++  *
++  * ORDER MATTERS: the HPD-override (0xD6 bit6) must be set BEFORE clearing the
++  * power-down bit (0x41 bit6), otherwise a low physical HPD pin makes the chip
++  * auto-power-down again. Both are read-modify-write to preserve reserved bits
++  * (mirrors the Linux driver's regmap_update_bits). Safe to call repeatedly: a
++  * sink that powers on slightly after us may have triggered an auto power-down
++  * before monitor-sense asserted, so the poll loop re-invokes this.
++  */
++static void adv7535_power_up_hpd_sense(void)
++{
++  uint8_t power2 = 0U;
++  if (adv7535_read(ADV7535_MAIN_I2C_ADDR, ADV7535_REG_POWER2, &power2) != 0)
++  {
++    power2 = 0U;
++  }
++  (void)adv7535_write(ADV7535_MAIN_I2C_ADDR, ADV7535_REG_POWER2,
++                      (uint8_t)((power2 & ~ADV7535_POWER2_HPD_SRC_MASK) | ADV7535_POWER2_HPD_SRC_NONE));
++
++  uint8_t power = 0U;
++  if (adv7535_read(ADV7535_MAIN_I2C_ADDR, ADV7535_REG_POWER, &power) != 0)
++  {
++    power = 0U;
++  }
++  (void)adv7535_write(ADV7535_MAIN_I2C_ADDR, ADV7535_REG_POWER,
++                      (uint8_t)(power & ~ADV7535_POWER_DOWN_MASK));
++}
++
++/**
++  * @brief  Probe for a sink by fetching its EDID over DDC.
++  * @retval true if a valid EDID header was read back (display attached).
++  *
++  * More reliable than monitor-sense on the DK: the EDID EEPROM is powered from
++  * the source +5V (answers even with the sink in standby), whereas msen needs
++  * the sink to actively pull TMDS termination and is slow/absent on a cold power
++  * cycle. Mirrors the Linux adv7511 EDID read: arm segment 0, wait for the
++  * EDID-ready (or DDC-error) interrupt latch, then read the 8-byte header from
++  * the EDID buffer I2C address. The chip must already be powered up + HPD
++  * overridden (adv7535_power_up_hpd_sense) so the internal DDC controller runs.
++  */
++static bool adv7535_probe_edid(uint8_t *last_i0, uint8_t *last_i1)
++{
++  uint8_t v = 0U;
++  uint8_t i0 = 0U, i1 = 0U;
++
++  /* Expose the EDID buffer at its default I2C address and clear stale latches. */
++  (void)adv7535_write(ADV7535_MAIN_I2C_ADDR, ADV7535_REG_EDID_I2C_ADDR,
++                      (uint8_t)(ADV7535_EDID_I2C_ADDR << 1));
++  (void)adv7535_read(ADV7535_MAIN_I2C_ADDR, ADV7535_REG_INT0, &v);
++  (void)adv7535_write(ADV7535_MAIN_I2C_ADDR, ADV7535_REG_INT0, v);
++  (void)adv7535_read(ADV7535_MAIN_I2C_ADDR, ADV7535_REG_INT1, &v);
++  (void)adv7535_write(ADV7535_MAIN_I2C_ADDR, ADV7535_REG_INT1, v);
++
++  /* Trigger a fetch of EDID segment 0. */
++  (void)adv7535_write(ADV7535_MAIN_I2C_ADDR, ADV7535_REG_EDID_SEGMENT, 0x00U);
++
++  for (uint32_t i = 0U; i < ADV7535_EDID_TRIES; i++)
++  {
++    HAL_Delay(ADV7535_EDID_POLL_MS);
++
++    (void)adv7535_read(ADV7535_MAIN_I2C_ADDR, ADV7535_REG_INT0, &i0);
++    (void)adv7535_read(ADV7535_MAIN_I2C_ADDR, ADV7535_REG_INT1, &i1);
++
++    if ((i1 & ADV7535_INT1_DDC_ERROR) != 0U)
++    {
++      /* Sink DDC not answering (yet): clear and re-arm. If truly absent this
++       * keeps erroring until we run out of tries and report "no sink". */
++      (void)adv7535_write(ADV7535_MAIN_I2C_ADDR, ADV7535_REG_INT1, i1);
++      (void)adv7535_write(ADV7535_MAIN_I2C_ADDR, ADV7535_REG_EDID_SEGMENT, 0x00U);
++      continue;
++    }
++
++    if ((i0 & ADV7535_INT0_EDID_READY) != 0U)
++    {
++      uint8_t hdr[8] = {0};
++      if (BSP_I2C2_ReadReg(ADV7535_I2C_ADDR8(ADV7535_EDID_I2C_ADDR), 0x00U,
++                           hdr, (uint16_t)sizeof(hdr)) == BSP_ERROR_NONE)
++      {
++        APP_LOG_DBG("ADV7535", "EDID hdr: %02x %02x %02x %02x %02x %02x %02x %02x",
++                    hdr[0], hdr[1], hdr[2], hdr[3], hdr[4], hdr[5], hdr[6], hdr[7]);
++        /* Valid EDID base block always starts 00 FF FF FF FF FF FF 00. */
++        if ((hdr[0] == 0x00U) && (hdr[7] == 0x00U) &&
++            (hdr[1] == 0xFFU) && (hdr[2] == 0xFFU) && (hdr[3] == 0xFFU) &&
++            (hdr[4] == 0xFFU) && (hdr[5] == 0xFFU) && (hdr[6] == 0xFFU))
++        {
++          if (last_i0 != NULL) { *last_i0 = i0; }
++          if (last_i1 != NULL) { *last_i1 = i1; }
++          return true;
++        }
++      }
++      /* Ready but header not valid yet: clear and retry. */
++      (void)adv7535_write(ADV7535_MAIN_I2C_ADDR, ADV7535_REG_INT0, i0);
++    }
++  }
++
++  if (last_i0 != NULL) { *last_i0 = i0; }
++  if (last_i1 != NULL) { *last_i1 = i1; }
++  return false;
++}
++
++/**
++  * @brief  Write a single ADV7535 register on the given I2C sub-address map.
++  */
++static int adv7535_write(uint16_t addr7, uint8_t reg, uint8_t val)
++{
++  uint8_t data = val;
++
++  if (BSP_I2C2_WriteReg(ADV7535_I2C_ADDR8(addr7), (uint16_t)reg, &data, 1U) != BSP_ERROR_NONE)
++  {
++    return -1;
++  }
++  return 0;
++}
++
++/**
++  * @brief  Write a table of ADV7535 registers.
++  */
++static int adv7535_write_table(uint16_t addr7, const adv7535_reg_t *tbl, uint32_t n)
++{
++  for (uint32_t i = 0U; i < n; i++)
++  {
++    if (adv7535_write(addr7, tbl[i].reg, tbl[i].val) != 0)
++    {
++      return -1;
++    }
++  }
++  return 0;
++}
++
++/**
++  * @brief  Read a single ADV7535 register.
++  */
++static int adv7535_read(uint16_t addr7, uint8_t reg, uint8_t *val)
++{
++  if (BSP_I2C2_ReadReg(ADV7535_I2C_ADDR8(addr7), (uint16_t)reg, val, 1U) != BSP_ERROR_NONE)
++  {
++    return -1;
++  }
++  return 0;
++}
++
++/* Exported functions --------------------------------------------------------*/
++
++/**
++  * @brief  Program + enable the ADV7535 internal timing generator (CEC/DSI map).
++  * @retval 0 on success, negative on I2C failure.
++  *
++  * Mirrors adv7511_dsi_config_timing_gen() + adv7533_dsi_power_on() from the
++  * Linux adv7533 driver: writes the pixel-clock divider, the 12-bit H/V porch
++  * registers, the DSI lane count, then pulses the timing-generator reset and
++  * enables the HDMI output. The 12-bit fields are split MSB=(x>>4), LSB=(x<<4).
++  */
++static int adv7535_program_dsi(void)
++{
++#ifdef ADV7535_DISABLE_TIMING_GEN
++  /* Timing generator OFF: the ADV retimes the HDMI raster directly from the
++   * incoming DSI stream (like the Linux `adi,disable-timing-generator` path)
++   * instead of regenerating it from its own byteclk/pixdiv. Skip the 0x28-0x37
++   * porch programming, set only the pixel-clock divider + lane count, and hold
++   * 0x27 bit7=0 (generator disabled). */
++  if (adv7535_write(ADV7535_CEC_DSI_I2C_ADDR, 0x16U,
++                    (uint8_t)(ADV7535_PIXCLK_DIV << 3)) != 0 ||
++      adv7535_write(ADV7535_CEC_DSI_I2C_ADDR, 0x1CU,
++                    (uint8_t)(ADV7535_DSI_LANES << 4)) != 0)
++  {
++    return -1;
++  }
++  if (adv7535_write(ADV7535_CEC_DSI_I2C_ADDR, 0x27U, 0x0BU) != 0)  /* bit7=0: gen off */
++  {
++    return -2;
++  }
++  if (adv7535_write(ADV7535_CEC_DSI_I2C_ADDR, 0x03U, 0x89U) != 0 ||
++      adv7535_write(ADV7535_CEC_DSI_I2C_ADDR, 0x55U, 0x00U) != 0)
++  {
++    return -3;
++  }
++  return 0;
++#else
++  /* The internal timing generator regenerates the HDMI raster from these H/V
++   * totals. The H front porch (and hence HTOTAL) is runtime-selected for 50 vs
++   * 60 Hz (g_hdmi_active_hfp); the ADV pixel clock is derived from the unchanged
++   * DSI byte-clock + lane divider, so the regenerated refresh scales purely from
++   * the raster totals. Vertical timing is refresh-independent. NOTE: the table is
++   * an automatic (non-static) array so the runtime HFP/HTOTAL are latched here. */
++  const uint32_t adv_hfp    = g_hdmi_active_hfp;
++  const uint32_t adv_htotal = HDMI_WIDTH + adv_hfp + HDMI_HSYNC + HDMI_HBP;
++
++  const adv7535_reg_t tgen[] =
++  {
++    /* Pixel-clock divider: clock_div_by_lanes[lanes-2]<<3. 3 lanes -> 4<<3=0x20. */
++    { 0x16, (uint8_t)(ADV7535_PIXCLK_DIV << 3) },
++
++    /* Horizontal: total, sync width, front porch, back porch. */
++    { 0x28, (uint8_t)(adv_htotal >> 4) },
++    { 0x29, (uint8_t)((adv_htotal << 4) & 0xFFU) },
++    { 0x2A, (uint8_t)(ADV_HDMI_HSW >> 4) },
++    { 0x2B, (uint8_t)((ADV_HDMI_HSW << 4) & 0xFFU) },
++    { 0x2C, (uint8_t)(adv_hfp >> 4) },
++    { 0x2D, (uint8_t)((adv_hfp << 4) & 0xFFU) },
++    { 0x2E, (uint8_t)(ADV_HDMI_HBP >> 4) },
++    { 0x2F, (uint8_t)((ADV_HDMI_HBP << 4) & 0xFFU) },
++
++    /* Vertical: total, sync width, front porch, back porch. */
++    { 0x30, (uint8_t)(ADV_HDMI_VTOTAL >> 4) },
++    { 0x31, (uint8_t)((ADV_HDMI_VTOTAL << 4) & 0xFFU) },
++    { 0x32, (uint8_t)(ADV_HDMI_VSW >> 4) },
++    { 0x33, (uint8_t)((ADV_HDMI_VSW << 4) & 0xFFU) },
++    { 0x34, (uint8_t)(ADV_HDMI_VFP >> 4) },
++    { 0x35, (uint8_t)((ADV_HDMI_VFP << 4) & 0xFFU) },
++    { 0x36, (uint8_t)(ADV_HDMI_VBP >> 4) },
++    { 0x37, (uint8_t)((ADV_HDMI_VBP << 4) & 0xFFU) },
++
++    /* Number of DSI data lanes (0x1C[7:4]). */
++    { 0x1C, (uint8_t)(ADV7535_DSI_LANES << 4) },
++  };
++
++  if (adv7535_write_table(ADV7535_CEC_DSI_I2C_ADDR, tgen,
++                          sizeof(tgen) / sizeof(tgen[0])) != 0)
++  {
++    return -1;
++  }
++
++  /* IMPORTANT (2026-08-17e): do NOT reset/enable the internal timing generator
++   * here. This function runs from ADV7535_Init(), BEFORE HAL_DSI_Start(), so the
++   * DSI clock lane is not yet running. The ADV7533/35 pixel-clock PLL AUTO-DETECTS
++   * the incoming DSI clock-lane frequency at the moment the timing generator is
++   * reset (0x27 cb/8b/cb); pulsing it against an absent/unstable clock lane makes
++   * the PLL latch a wrong regenerated pixel clock that the later re-pulse does
++   * not fully clear.
++   *
++   * Linux does the same split: adv7511_mode_set() programs this porch table early,
++   * but the tgen reset + HDMI power-on live in adv7533_dsi_power_on(), which runs
++   * only AFTER the DSI host is enabled. Mirror that: program the table now, leave
++   * the generator DISABLED (0x27 bit7=0), and let ADV7535_StartTimingGen() (called
++   * after HAL_DSI_Start with a stable, continuous HS clock lane) pulse + enable it.
++   */
++  if (adv7535_write(ADV7535_CEC_DSI_I2C_ADDR, 0x27U, 0x0BU) != 0)  /* bit7=0: gen off until DSI live */
++  {
++    return -2;
++  }
++
++  /* Keep test mode off; leave HDMI output (0x03) disabled until the stream is up
++   * (ADV7535_StartTimingGen asserts 0x03=0x89 after the tgen has locked). */
++  if (adv7535_write(ADV7535_CEC_DSI_I2C_ADDR, 0x55U, 0x00U) != 0)
++  {
++    return -3;
++  }
++
++  return 0;
++#endif /* ADV7535_DISABLE_TIMING_GEN */
++}
++
++int ADV7535_Init(uint32_t width, uint32_t height)
++{
++  (void)width;
++  (void)height;   /* Geometry is carried by the DSI video config (MX_DSI_Init). */
++
++  APP_LOG_INF("ADV7535", "init: bridge bring-up (%lux%lu)",
++              (unsigned long)width, (unsigned long)height);
++
++  /* Ensure the I2C2 controller the bridge lives on is initialised. */
++  if (BSP_I2C2_Init() != BSP_ERROR_NONE)
++  {
++    APP_LOG_ERR("ADV7535", "I2C2 init failed");
++    return -1;
++  }
++  adv7535_bus_ready = true;
++  APP_LOG_DBG("ADV7535", "a: I2C2 ready");
++
++  /* Hardware reset the bridge (skip if the HPD probe already did it: PB6 may
++   * now be owned by the A35 copro, and a redundant reset is unnecessary). */
++  if (!adv7535_reset_done)
++  {
++    adv7535_reset();
++  }
++  APP_LOG_DBG("ADV7535", "b: reset handled (done=%d)", (int)adv7535_reset_done);
++
++  /* Confirm the main map answers on the bus before programming. */
++  if (BSP_I2C2_IsReady(ADV7535_I2C_ADDR8(ADV7535_MAIN_I2C_ADDR), 5U) != BSP_ERROR_NONE)
++  {
++    APP_LOG_ERR("ADV7535", "no ACK on I2C @0x%02x", (unsigned)ADV7535_MAIN_I2C_ADDR);
++    return -2;
++  }
++  APP_LOG_DBG("ADV7535", "c: bridge ACK ok");
++
++  /* Program the fixed / power-up registers on the main map. */
++  if (adv7535_write_table(ADV7535_MAIN_I2C_ADDR, adv7535_main_init,
++                          sizeof(adv7535_main_init) / sizeof(adv7535_main_init[0])) != 0)
++  {
++    APP_LOG_ERR("ADV7535", "main-map programming failed");
++    return -3;
++  }
++  APP_LOG_DBG("ADV7535", "d: main map written");
++
++  /* NOTE: the AVI InfoFrame is left at the reference values (VIC=0, DB1=0x02
++   * RGB/underscan, checksum 0x6D). Verified against the Linux adv7511 bridge:
++   * adv7511_set_config_csc() only sets scan_mode=UNDERSCAN + colorspace=RGB and
++   * never populates the VIC, so Linux drives this same TV at 1080p50 with VIC=0.
++   * Forcing VIC=31 here is a divergence from the working reference, not a fix. */
++
++  /* Read back the output-stage registers immediately (before HAL_DSI_Start and
++   * the A35 copro start, which otherwise grabs the console during the post-DSI
++   * diagnostics). Compare against the working Linux dump: 0xAF=0x16, 0x44=0x10. */
++  {
++    uint8_t vaf = 0xFFU, v44 = 0xFFU, v3c = 0xFFU, v3d = 0xFFU, v42 = 0xFFU, vd6 = 0xFFU;
++    (void)adv7535_read(ADV7535_MAIN_I2C_ADDR, 0xAFU, &vaf);
++    (void)adv7535_read(ADV7535_MAIN_I2C_ADDR, 0x44U, &v44);
++    (void)adv7535_read(ADV7535_MAIN_I2C_ADDR, 0x3CU, &v3c);
++    (void)adv7535_read(ADV7535_MAIN_I2C_ADDR, 0x3DU, &v3d);
++    (void)adv7535_read(ADV7535_MAIN_I2C_ADDR, 0x42U, &v42);
++    (void)adv7535_read(ADV7535_MAIN_I2C_ADDR, 0xD6U, &vd6);
++    APP_LOG_DBG("ADV7535", "d: readback 0xAF=0x%02x 0x44=0x%02x 0x3C=0x%02x 0x3D=0x%02x "
++                "0x42=0x%02x(HPD=%u) 0xD6=0x%02x",
++                (unsigned)vaf, (unsigned)v44, (unsigned)v3c, (unsigned)v3d,
++                (unsigned)v42, (unsigned)((v42 & 0x40U) ? 1U : 0U), (unsigned)vd6);
++  }
++
++  if (adv7535_write_table(ADV7535_CEC_DSI_I2C_ADDR, adv7535_cec_fixed,
++                          sizeof(adv7535_cec_fixed) / sizeof(adv7535_cec_fixed[0])) != 0)
++  {
++    APP_LOG_ERR("ADV7535", "DSI-map programming failed");
++    return -4;
++  }
++  APP_LOG_DBG("ADV7535", "e: cec fixed written");
++
++  if (adv7535_program_dsi() != 0)
++  {
++    APP_LOG_ERR("ADV7535", "timing-generator programming failed");
++    return -5;
++  }
++
++  APP_LOG_INF("ADV7535", "init: bridge programmed (%u DSI lanes, timing-gen armed, enabled after DSI live)",
++              (unsigned)ADV7535_DSI_LANES);
++  APP_LOG_INF("ADV7535", "tgen raster: HFP=%lu HTOTAL=%lu VTOTAL=%u (~%luHz, VBP=%u, +%u vblank trim)",
++              (unsigned long)g_hdmi_active_hfp,
++              (unsigned long)(HDMI_WIDTH + g_hdmi_active_hfp + HDMI_HSYNC + HDMI_HBP),
++              (unsigned)ADV_HDMI_VTOTAL,
++              (unsigned long)((HDMI_PIXCLK_HZ) /
++                  ((HDMI_WIDTH + g_hdmi_active_hfp + HDMI_HSYNC + HDMI_HBP) * (uint32_t)HDMI_VTOTAL)),
++              (unsigned)ADV_HDMI_VBP, (unsigned)HDMI_ADV_VBLANK_PAD);
++  return 0;
++}
++
++int ADV7535_StartTimingGen(void)
++{
++  if (!adv7535_bus_ready)
++  {
++    return -1;
++  }
++
++  /* Re-pulse the internal timing-generator reset now that the DSI video stream
++   * is live, so it locks onto the incoming timing. In the Linux bridge chain
++   * adv7533_dsi_power_on() (this 0x27 reset) runs AFTER the DSI host is enabled;
++   * doing it before HAL_DSI_Start (as ADV7535_Init does) leaves it unlocked. */
++#ifdef ADV7535_DISABLE_TIMING_GEN
++  /* Generator disabled (DSI-paced pass-through): keep 0x27 bit7=0, do not pulse. */
++  if (adv7535_write(ADV7535_CEC_DSI_I2C_ADDR, 0x27U, 0x0BU) != 0)
++  {
++    return -2;
++  }
++#else
++  if (adv7535_write(ADV7535_CEC_DSI_I2C_ADDR, 0x27U, 0xCBU) != 0 ||
++      adv7535_write(ADV7535_CEC_DSI_I2C_ADDR, 0x27U, 0x8BU) != 0 ||
++      adv7535_write(ADV7535_CEC_DSI_I2C_ADDR, 0x27U, 0xCBU) != 0)
++  {
++    return -2;
++  }
++#endif /* ADV7535_DISABLE_TIMING_GEN */
++
++  /* Re-assert HDMI output enable. */
++  if (adv7535_write(ADV7535_CEC_DSI_I2C_ADDR, 0x03U, 0x89U) != 0)
++  {
++    return -3;
++  }
++
++  /* Read back chip state so the log shows whether the bridge is live:
++   * main 0x41=power (bit6 pwr-down should be 0), 0x42=status (bit6 HPD/bit5 MSEN),
++   * 0xC8=DDC/HDCP, and CEC 0x1C=lanes / 0x27=timing-gen. */
++  {
++    uint8_t pwr = 0xFFU, sta = 0xFFU, lanes = 0xFFU, tg = 0xFFU;
++    (void)adv7535_read(ADV7535_MAIN_I2C_ADDR, 0x41U, &pwr);
++    (void)adv7535_read(ADV7535_MAIN_I2C_ADDR, 0x42U, &sta);
++    (void)adv7535_read(ADV7535_CEC_DSI_I2C_ADDR, 0x1CU, &lanes);
++    (void)adv7535_read(ADV7535_CEC_DSI_I2C_ADDR, 0x27U, &tg);
++    APP_LOG_INF("ADV7535", "post-DSI: pwr(0x41)=0x%02x sta(0x42)=0x%02x "
++                "lanes(0x1c)=0x%02x tg(0x27)=0x%02x",
++                (unsigned)pwr, (unsigned)sta, (unsigned)lanes, (unsigned)tg);
++  }
++
++  return 0;
++}
++
++/* Compile the ADV7535 register dump by default (mirrors the HDMI bring-up diag
++ * gate). It is kept ON even in release (NDEBUG) builds because it is the only
++ * ADV7535 splash visibility in the field. Define ADV7535_NO_DEBUG_DUMP to strip
++ * it. */
++#if !defined(ADV7535_DEBUG_DUMP) && !defined(ADV7535_NO_DEBUG_DUMP)
++#define ADV7535_DEBUG_DUMP
++#endif
++
++void ADV7535_DumpStatus(void)
++{
++  /* Direct printf (not APP_LOG_*): this runs at the tail of hdmi_hw_init, right
++   * before the copro start, where the async LoggerTask no longer drains to the
++   * console so queued APP_LOG lines are lost. printf is synchronous. */
++  if (!adv7535_bus_ready)
++  {
++    printf("[NS] [WRN] [ADV7535] dump: bus not ready\r\n");
++    return;
++  }
++
++#ifdef ADV7535_DEBUG_DUMP
++  /* Main map (@0x3d): 0x00 chip rev (bridge alive), 0x41 power (bit6 pwr-down=0),
++   * 0x42 status (bit6 HPD / bit5 MSEN), plus the config bytes we wrote (0x16 fixed,
++   * 0x56 output fmt, 0xAF HDMI-mode, 0x44 AVI packet-enable, 0x58 AVI VIC) to
++   * confirm they latched. */
++  {
++    uint8_t rev = 0xFFU, pwr = 0xFFU, sta = 0xFFU, r16 = 0xFFU, r56 = 0xFFU, raf = 0xFFU;
++    uint8_t r44 = 0xFFU, r3c = 0xFFU, r3d = 0xFFU;
++    (void)adv7535_read(ADV7535_MAIN_I2C_ADDR, 0x00U, &rev);
++    (void)adv7535_read(ADV7535_MAIN_I2C_ADDR, 0x41U, &pwr);
++    (void)adv7535_read(ADV7535_MAIN_I2C_ADDR, 0x42U, &sta);
++    (void)adv7535_read(ADV7535_MAIN_I2C_ADDR, 0x16U, &r16);
++    (void)adv7535_read(ADV7535_MAIN_I2C_ADDR, 0x56U, &r56);
++    (void)adv7535_read(ADV7535_MAIN_I2C_ADDR, 0xAFU, &raf);
++    (void)adv7535_read(ADV7535_MAIN_I2C_ADDR, 0x44U, &r44);
++    (void)adv7535_read(ADV7535_MAIN_I2C_ADDR, 0x3CU, &r3c);
++    (void)adv7535_read(ADV7535_MAIN_I2C_ADDR, 0x3DU, &r3d);
++    printf("[NS] [INF] [ADV7535] dump main: rev(0x00)=0x%02x pwr(0x41)=0x%02x sta(0x42)=0x%02x "
++           "0x16=0x%02x 0x56=0x%02x 0xAF=0x%02x 0x44=0x%02x 0x3C=0x%02x 0x3D(VICsend)=0x%02x\r\n",
++           (unsigned)rev, (unsigned)pwr, (unsigned)sta,
++           (unsigned)r16, (unsigned)r56, (unsigned)raf,
++           (unsigned)r44, (unsigned)r3c, (unsigned)r3d);
++  }
++
++  /* CEC/DSI map (@0x3c): 0x1C lanes, 0x27 timing-gen (bit7=enable), 0x16 pixel-clk
++   * divider, 0x03 hdmi-enable(=0x89), 0x05 fixed. If the internal timing gen is
++   * locked onto valid DSI, 0x27 bit7 stays set after the reset pulse. */
++  {
++    uint8_t lanes = 0xFFU, tg = 0xFFU, div = 0xFFU, en = 0xFFU, r05 = 0xFFU;
++    (void)adv7535_read(ADV7535_CEC_DSI_I2C_ADDR, 0x1CU, &lanes);
++    (void)adv7535_read(ADV7535_CEC_DSI_I2C_ADDR, 0x27U, &tg);
++    (void)adv7535_read(ADV7535_CEC_DSI_I2C_ADDR, 0x16U, &div);
++    (void)adv7535_read(ADV7535_CEC_DSI_I2C_ADDR, 0x03U, &en);
++    (void)adv7535_read(ADV7535_CEC_DSI_I2C_ADDR, 0x05U, &r05);
++    printf("[NS] [INF] [ADV7535] dump cec: lanes(0x1c)=0x%02x tg(0x27)=0x%02x div(0x16)=0x%02x "
++           "hdmi(0x03)=0x%02x 0x05=0x%02x\r\n",
++           (unsigned)lanes, (unsigned)tg, (unsigned)div,
++           (unsigned)en, (unsigned)r05);
++  }
++
++  /* Internal timing generator (CEC/DSI map @0x3c, regs 0x28-0x37): read back the
++   * raw bytes and reconstruct the 12-bit H/V fields (MSB<<4 | LSB>>4) that the
++   * bridge actually latched. These are the ground-truth totals the ADV uses to
++   * regenerate HDMI timing; compare directly against the working A35/Linux i2c
++   * dump and the compile-time HDMI_* macros (e.g. 1080p: HTOTAL=2200 VTOTAL=1125). */
++  {
++    uint8_t tg_raw[16];
++    uint32_t i;
++    for (i = 0U; i < 16U; i++)
++    {
++      tg_raw[i] = 0xFFU;
++      (void)adv7535_read(ADV7535_CEC_DSI_I2C_ADDR, (uint8_t)(0x28U + i), &tg_raw[i]);
++    }
++    /* 12-bit field packed as [reg]=x>>4, [reg+1]=(x<<4)&0xF0 => x = (hi<<4)|(lo>>4). */
++    #define ADV_TG12(hi, lo) ((uint16_t)(((uint16_t)(hi) << 4) | ((uint16_t)(lo) >> 4)))
++    printf("[NS] [INF] [ADV7535] dump tg H: HTOTAL=%u HSW=%u HFP=%u HBP=%u\r\n",
++           (unsigned)ADV_TG12(tg_raw[0],  tg_raw[1]),   /* 0x28/0x29 */
++           (unsigned)ADV_TG12(tg_raw[2],  tg_raw[3]),   /* 0x2A/0x2B */
++           (unsigned)ADV_TG12(tg_raw[4],  tg_raw[5]),   /* 0x2C/0x2D */
++           (unsigned)ADV_TG12(tg_raw[6],  tg_raw[7]));  /* 0x2E/0x2F */
++    printf("[NS] [INF] [ADV7535] dump tg V: VTOTAL=%u VSW=%u VFP=%u VBP=%u\r\n",
++           (unsigned)ADV_TG12(tg_raw[8],  tg_raw[9]),   /* 0x30/0x31 */
++           (unsigned)ADV_TG12(tg_raw[10], tg_raw[11]),  /* 0x32/0x33 */
++           (unsigned)ADV_TG12(tg_raw[12], tg_raw[13]),  /* 0x34/0x35 */
++           (unsigned)ADV_TG12(tg_raw[14], tg_raw[15])); /* 0x36/0x37 */
++    printf("[NS] [INF] [ADV7535] dump tg raw 0x28..0x37: "
++           "%02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x\r\n",
++           (unsigned)tg_raw[0],  (unsigned)tg_raw[1],  (unsigned)tg_raw[2],  (unsigned)tg_raw[3],
++           (unsigned)tg_raw[4],  (unsigned)tg_raw[5],  (unsigned)tg_raw[6],  (unsigned)tg_raw[7],
++           (unsigned)tg_raw[8],  (unsigned)tg_raw[9],  (unsigned)tg_raw[10], (unsigned)tg_raw[11],
++           (unsigned)tg_raw[12], (unsigned)tg_raw[13], (unsigned)tg_raw[14], (unsigned)tg_raw[15]);
++    #undef ADV_TG12
++  }
++#endif /* ADV7535_DEBUG_DUMP */
++}
++
++void ADV7535_DeInit(void)
++{
++  if (adv7535_bus_ready)
++  {
++    /* Power down (set power-down bit6 in main-map reg 0x41). */
++    (void)adv7535_write(ADV7535_MAIN_I2C_ADDR, 0x41U, 0x50U);
++  }
++
++  /* Assert reset (active low). */
++  HAL_GPIO_WritePin(ADV7535_RESET_PORT, ADV7535_RESET_PIN, GPIO_PIN_RESET);
++  adv7535_bus_ready = false;
++  adv7535_reset_done = false;
++}
++
++void ADV7535_BusRelease(void)
++{
++  if (adv7535_bus_ready)
++  {
++    /* BSP_I2C2_DeInit() -> I2C2_MspDeInit() releases GPIOF PF2/PF0, the GPIOF
++     * clock (RCC 95) and the RIFSC I2C2 grant, handing them back to the A35. */
++    (void)BSP_I2C2_DeInit();
++    adv7535_bus_ready = false;
++  }
++}
++
++int ADV7535_GetPreferredRefreshHz(void)
++{
++  /* Re-arm and fetch EDID segment 0, then read the full 128-byte base block and
++   * parse the first Detailed Timing Descriptor (offset 54) - that is the sink's
++   * PREFERRED timing. Returns the rounded refresh (50 or 60) when it maps to one
++   * of the 1080p buckets, else 0 (caller keeps the 60 Hz default). Requires the
++   * ADV to already be powered up + HPD overridden (done by the detect loop) and
++   * the I2C2 bus held. */
++  uint8_t v = 0U, i0 = 0U, i1 = 0U;
++
++  if (!adv7535_bus_ready)
++  {
++    return 0;
++  }
++
++  /* Expose the EDID buffer + clear stale INT latches (mirror adv7535_probe_edid). */
++  (void)adv7535_write(ADV7535_MAIN_I2C_ADDR, ADV7535_REG_EDID_I2C_ADDR,
++                      (uint8_t)(ADV7535_EDID_I2C_ADDR << 1));
++  (void)adv7535_read(ADV7535_MAIN_I2C_ADDR, ADV7535_REG_INT0, &v);
++  (void)adv7535_write(ADV7535_MAIN_I2C_ADDR, ADV7535_REG_INT0, v);
++  (void)adv7535_read(ADV7535_MAIN_I2C_ADDR, ADV7535_REG_INT1, &v);
++  (void)adv7535_write(ADV7535_MAIN_I2C_ADDR, ADV7535_REG_INT1, v);
++  (void)adv7535_write(ADV7535_MAIN_I2C_ADDR, ADV7535_REG_EDID_SEGMENT, 0x00U);
++
++  for (uint32_t i = 0U; i < ADV7535_EDID_TRIES; i++)
++  {
++    HAL_Delay(ADV7535_EDID_POLL_MS);
++
++    (void)adv7535_read(ADV7535_MAIN_I2C_ADDR, ADV7535_REG_INT0, &i0);
++    (void)adv7535_read(ADV7535_MAIN_I2C_ADDR, ADV7535_REG_INT1, &i1);
++
++    if ((i1 & ADV7535_INT1_DDC_ERROR) != 0U)
++    {
++      (void)adv7535_write(ADV7535_MAIN_I2C_ADDR, ADV7535_REG_INT1, i1);
++      (void)adv7535_write(ADV7535_MAIN_I2C_ADDR, ADV7535_REG_EDID_SEGMENT, 0x00U);
++      continue;
++    }
++    if ((i0 & ADV7535_INT0_EDID_READY) == 0U)
++    {
++      continue;
++    }
++
++    uint8_t edid[128] = {0};
++    if (BSP_I2C2_ReadReg(ADV7535_I2C_ADDR8(ADV7535_EDID_I2C_ADDR), 0x00U,
++                         edid, (uint16_t)sizeof(edid)) != BSP_ERROR_NONE)
++    {
++      (void)adv7535_write(ADV7535_MAIN_I2C_ADDR, ADV7535_REG_INT0, i0);
++      continue;
++    }
++
++    /* Validate the base-block header before trusting any descriptor. */
++    if ((edid[0] != 0x00U) || (edid[7] != 0x00U) ||
++        (edid[1] != 0xFFU) || (edid[2] != 0xFFU) || (edid[3] != 0xFFU) ||
++        (edid[4] != 0xFFU) || (edid[5] != 0xFFU) || (edid[6] != 0xFFU))
++    {
++      (void)adv7535_write(ADV7535_MAIN_I2C_ADDR, ADV7535_REG_INT0, i0);
++      continue;
++    }
++
++    /* First Detailed Timing Descriptor = preferred timing, at offset 54.
++     * pixel clock: bytes 54..55, little-endian, in units of 10 kHz. A zero
++     * value means the 18-byte block is a monitor descriptor, not a DTD. */
++    const uint8_t *dtd = &edid[54];
++    uint32_t pixclk_10khz = (uint32_t)dtd[0] | ((uint32_t)dtd[1] << 8);
++    if (pixclk_10khz == 0U)
++    {
++      APP_LOG_WARN("ADV7535", "EDID preferred descriptor is not a DTD (pixclk=0)");
++      return 0;
++    }
++
++    uint32_t hactive = (uint32_t)dtd[2] | (((uint32_t)dtd[4] & 0xF0U) << 4);
++    uint32_t hblank  = (uint32_t)dtd[3] | (((uint32_t)dtd[4] & 0x0FU) << 8);
++    uint32_t vactive = (uint32_t)dtd[5] | (((uint32_t)dtd[7] & 0xF0U) << 4);
++    uint32_t vblank  = (uint32_t)dtd[6] | (((uint32_t)dtd[7] & 0x0FU) << 8);
++
++    uint32_t htotal = hactive + hblank;
++    uint32_t vtotal = vactive + vblank;
++    if ((htotal == 0U) || (vtotal == 0U))
++    {
++      return 0;
++    }
++
++    uint32_t pixclk_hz = pixclk_10khz * 10000U;
++    uint32_t refresh   = pixclk_hz / (htotal * vtotal);
++
++    APP_LOG_INF("ADV7535", "EDID preferred: %lux%lu pixclk=%lukHz htotal=%lu vtotal=%lu -> %luHz",
++                (unsigned long)hactive, (unsigned long)vactive,
++                (unsigned long)(pixclk_10khz * 10U),
++                (unsigned long)htotal, (unsigned long)vtotal, (unsigned long)refresh);
++
++    if ((refresh >= 48U) && (refresh <= 52U))
++    {
++      return 50;
++    }
++    if ((refresh >= 58U) && (refresh <= 62U))
++    {
++      return 60;
++    }
++    /* Any other rate: keep the safe 60 Hz default. */
++    return 0;
++  }
++
++  APP_LOG_WARN("ADV7535", "EDID preferred-refresh read failed (int0=0x%02x int1=0x%02x)", i0, i1);
++  return 0;
++}
++
++bool ADV7535_IsDisplayConnected(void)
++{
++  uint8_t status = 0U;
++  bool    connected = false;
++  bool    acquired_here = false;
++
++  /* Unmistakable build marker: if this line is missing from the boot log, the
++   * flashed binary is STALE (does not contain the HPD-override fix). Bump the
++   * tag whenever this probe changes so a stale image is obvious at a glance. */
++  APP_LOG_INF("ADV7535", "#### probe build " __DATE__ " " __TIME__ " (HPD-override, EDID patient retry) ####");
++
++  /* The bridge must at least be powered/reset for a meaningful read. If it has
++   * not been initialised yet, perform a lightweight bring-up of the bus + reset
++   * so HPD can be sampled for the LVDS/HDMI selection decision. */
++  if (!adv7535_bus_ready)
++  {
++    if (BSP_I2C2_Init() != BSP_ERROR_NONE)
++    {
++      APP_LOG_ERR("ADV7535", "HPD probe: BSP_I2C2_Init failed (I2C2 RIF/clock?)");
++      return false;
++    }
++    adv7535_bus_ready = true;
++    acquired_here = true;
++    adv7535_reset();
++  }
++
++  /* Cold power-on race: the ADV7535 supply + I2C logic can take time to answer
++   * after board power is applied, so the main map may not ACK on the first probe.
++   * A single-shot check here would spuriously report "no sink" and select the
++   * wrong output. Retry for up to ADV7535_I2C_READY_TRIES, re-pulsing the reset
++   * once midway in case the chip only powered up after our first reset window. */
++  {
++    bool i2c_alive = false;
++    for (uint32_t attempt = 0U; attempt < ADV7535_I2C_READY_TRIES; attempt++)
++    {
++      if (BSP_I2C2_IsReady(ADV7535_I2C_ADDR8(ADV7535_MAIN_I2C_ADDR), 3U) == BSP_ERROR_NONE)
++      {
++        i2c_alive = true;
++        break;
++      }
++      if (attempt == (ADV7535_I2C_READY_TRIES / 2U))
++      {
++        adv7535_reset_done = false;
++        adv7535_reset();
++      }
++      HAL_Delay(ADV7535_I2C_READY_DELAY_MS);
++    }
++
++    if (!i2c_alive)
++    {
++      APP_LOG_WARN("ADV7535", "HPD probe: no I2C ACK @0x%02x after %ums (bridge power/reset/cable?)",
++                   ADV7535_MAIN_I2C_ADDR,
++                   (unsigned)(ADV7535_I2C_READY_TRIES * ADV7535_I2C_READY_DELAY_MS));
++      /* Nothing attached: hand the I2C2/GPIOF RIF resources back so A35 owns them. */
++      if (acquired_here)
++      {
++        (void)BSP_I2C2_DeInit();
++        adv7535_bus_ready = false;
++      }
++      return false;
++    }
++  }
++
++  /* Patient cold-boot detection: the monitor's HDMI link may not be up yet, so
++   * loop the full probe (quick msen/HPD poll, then a DDC EDID fetch) over a
++   * bounded window, re-asserting power-up/override each round and exiting the
++   * instant either signal confirms a sink. EDID is the authority (its EEPROM is
++   * +5V powered, readable even in sink standby); msen is only a fast early accept. */
++  uint8_t edid_i0 = 0U, edid_i1 = 0U;
++  bool    via_edid = false;
++
++  for (uint32_t round = 0U; (round < ADV7535_DETECT_ROUNDS) && !connected; round++)
++  {
++    adv7535_power_up_hpd_sense();
++
++    if (round == 0U)
++    {
++      uint8_t pwr = 0U, p2rb = 0U;
++      (void)adv7535_read(ADV7535_MAIN_I2C_ADDR, ADV7535_REG_POWER,  &pwr);
++      (void)adv7535_read(ADV7535_MAIN_I2C_ADDR, ADV7535_REG_POWER2, &p2rb);
++      APP_LOG_DBG("ADV7535", "HPD probe v2: power(0x41)=0x%02x power2(0xd6)=0x%02x (pwrup %s, override %s)",
++                  pwr, p2rb,
++                  ((pwr  & ADV7535_POWER_DOWN_MASK)     == 0U) ? "on"  : "DOWN",
++                  ((p2rb & ADV7535_POWER2_HPD_SRC_MASK) == ADV7535_POWER2_HPD_SRC_NONE) ? "set" : "NOT set");
++    }
++
++    /* Fast path: quick monitor-sense / HPD poll. */
++    for (uint32_t attempt = 0U; attempt < ADV7535_HPD_POLL_TRIES; attempt++)
++    {
++      HAL_Delay(ADV7535_HPD_SETTLE_MS);
++      if (adv7535_read(ADV7535_MAIN_I2C_ADDR, ADV7535_REG_STATUS, &status) != 0)
++      {
++        continue;
++      }
++      if ((status & (ADV7535_STATUS_HPD_MASK | ADV7535_STATUS_MSEN_MASK)) != 0U)
++      {
++        connected = true;
++        break;
++      }
++    }
++
++    /* Authoritative path: DDC EDID fetch. */
++    if (!connected && adv7535_probe_edid(&edid_i0, &edid_i1))
++    {
++      connected = true;
++      via_edid  = true;
++    }
++
++    if (!connected)
++    {
++      APP_LOG_DBG("ADV7535", "detect round %u/%u: no sink yet (status=0x%02x, edid int0=0x%02x int1=0x%02x)",
++                  (unsigned)(round + 1U), (unsigned)ADV7535_DETECT_ROUNDS,
++                  status, edid_i0, edid_i1);
++    }
++  }
++
++  if (via_edid)
++  {
++    APP_LOG_INF("ADV7535", "HPD: sink detected via EDID (msen/HPD were low)");
++  }
++
++  APP_LOG_INF("ADV7535", "HPD: %s (status=0x%02x, hpd=%u msen=%u, edid int0=0x%02x int1=0x%02x)",
++              connected ? "sink connected" : "no sink", status,
++              (unsigned)((status & ADV7535_STATUS_HPD_MASK)  != 0U),
++              (unsigned)((status & ADV7535_STATUS_MSEN_MASK) != 0U),
++              edid_i0, edid_i1);
++
++  /* If no HDMI sink, we fall back to LVDS and must NOT keep any I2C2/GPIOF RIF
++   * resource, otherwise A35/Linux faults (IAC) when it drives I2C2. When a sink
++   * is present the bus stays up: hdmi_hw_init()/ADV7535_Init() reuse it and
++   * release everything at the end of the HDMI bring-up. */
++  if (!connected && acquired_here)
++  {
++    (void)BSP_I2C2_DeInit();
++    adv7535_bus_ready = false;
++  }
++  return connected;
++}
++
++/************************ (C) COPYRIGHT STMicroelectronics *****END OF FILE****/
+diff --git a/Projects/STM32MP257F-DK/Demonstrations/StarterApp_M33TD/CM33/NonSecure/FREERTOS/M33TD_NSAppCore/AppDriver/adv7535.h b/Projects/STM32MP257F-DK/Demonstrations/StarterApp_M33TD/CM33/NonSecure/FREERTOS/M33TD_NSAppCore/AppDriver/adv7535.h
+new file mode 100644
+index 00000000..62a27f77
+--- /dev/null
++++ b/Projects/STM32MP257F-DK/Demonstrations/StarterApp_M33TD/CM33/NonSecure/FREERTOS/M33TD_NSAppCore/AppDriver/adv7535.h
+@@ -0,0 +1,144 @@
++/**
++  ******************************************************************************
++  * @file    adv7535.h
++  * @author  MCD Application Team
++  * @brief   Minimal ADV7535 (MIPI-DSI to HDMI bridge) driver for the M33
++  *          splash-screen use-case on STM32MP257F-DK.
++  *
++  * @details
++  * On STM32MP257F-DK the HDMI output is built as:
++  *     LTDC -> DSI (4 lanes) -> ADV7535 (I2C2 @0x3d) -> HDMI connector
++  * The M33 StarterApp splash pipeline historically only supported the LVDS
++  * panel (see display_panel_fhd.c). This driver mirrors that approach for the
++  * HDMI path by bringing up the ADV7535 bridge so the same 1024x600 splash
++  * content can be shown on HDMI.
++  *
++  * The register sequence below follows the ADV7535 programming guide and the
++  * Linux "adi,adv7533/adv7535" DRM bridge driver. Values flagged with
++  * "VALIDATE" MUST be verified on the bench against the datasheet and the
++  * selected DSI byte-clock / pixel-clock before production use.
++  ******************************************************************************
++  * @attention
++  *
++  * Copyright (c) 2025 STMicroelectronics.
++  * All rights reserved.
++  *
++  * This software is licensed under terms that can be found in the LICENSE file
++  * in the root directory of this software component.
++  * If no LICENSE file comes with this software, it is provided AS-IS.
++  *
++  ******************************************************************************
++  */
++
++#ifndef ADV7535_H
++#define ADV7535_H
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++#include <stdint.h>
++#include <stdbool.h>
++#include "hdmi_video_mode.h"   /* HDMI_WIDTH/HEIGHT, timings, HDMI_DSI_LANES, HDMI_ADV_PIXCLK_DIV */
++
++/* I2C addresses (7-bit values shifted left by 1 for the HAL, see .c) ---------*/
++/* From stm32mp257f-dk.dts adv7535 node:
++ *   reg = <0x3d>, <0x3c>, <0x3f>, <0x38>;
++ *   reg-names = "main", "cec", "edid", "packet";
++ */
++#define ADV7535_MAIN_I2C_ADDR      0x3DU
++#define ADV7535_CEC_DSI_I2C_ADDR   0x3CU
++#define ADV7535_EDID_I2C_ADDR      0x3FU
++#define ADV7535_PACKET_I2C_ADDR    0x38U
++
++/**
++  * @brief  Number of active DSI data lanes feeding the bridge.
++  *
++  * Selected by resolution in hdmi_video_mode.h (Linux adv7533_mode_fixup rule:
++  * 4 lanes for >80 MHz / 1080p60, 3 lanes for <=80 MHz / 720p60). At 720p, 4
++  * lanes only reaches 222.75 MHz DDR (black screen); 3 lanes lifts it to
++  * 297 MHz. Kept in sync with MX_DSI_Init()'s NumberOfLanes/PLL via the header.
++  */
++#define ADV7535_DSI_LANES          HDMI_DSI_LANES
++
++/**
++  * @brief  Pixel-clock divider written to CEC/DSI reg 0x16[6:3].
++  *
++  * Mirrors Linux adv7533: clock_div_by_lanes[lanes-2], where
++  * clock_div_by_lanes[] = {6, 4, 3} for {2, 3, 4} lanes.
++  * 3 lanes -> 4 (0x20 after <<3), 4 lanes -> 3 (0x18 after <<3).
++  */
++#define ADV7535_PIXCLK_DIV         HDMI_ADV_PIXCLK_DIV
++
++/**
++  * @brief  Bring up the ADV7535 bridge for the given active video geometry.
++  * @param  width   Active pixels per line (e.g. 1024).
++  * @param  height  Active lines (e.g. 600).
++  * @retval 0 on success, negative value on failure.
++  *
++  * @note   Performs: hardware reset (PB6), I2C presence check, and the full
++  *         register initialisation sequence for DSI video input.
++  */
++int ADV7535_Init(uint32_t width, uint32_t height);
++
++/**
++  * @brief  Re-lock the ADV7535 internal timing generator to the live DSI stream.
++  * @retval 0 on success, negative value on failure.
++  *
++  * @note   MUST be called AFTER the DSI video stream is started (HAL_DSI_Start),
++  *         mirroring the Linux bridge enable order. I2C2 must still be held.
++  */
++int ADV7535_StartTimingGen(void);
++
++/**
++  * @brief  Read back and log the key ADV7535 main-map and CEC/DSI-map registers
++  *         (power, HPD/MSEN status, lane count, timing-generator, pixel-clock
++  *         divider, HDMI-enable) to diagnose the DSI->HDMI output stage.
++  *
++  * @note   Requires the I2C2 bus to still be held.
++  */
++void ADV7535_DumpStatus(void);
++
++/**
++  * @brief  Release the ADV7535 (power-down + assert reset).
++  */
++void ADV7535_DeInit(void);
++
++/**
++  * @brief  Fully release the I2C2 bus the bridge lives on (GPIOF PF2/PF0 pins,
++  *         GPIOF clock and the RIFSC I2C2 grant) back to the A35/Linux side.
++  *
++  * @note   Call once the ADV7535 is programmed and the DSI video stream is live:
++  *         streaming needs no further I2C access, and holding PF2/PF0 makes the
++  *         A35 fault (U-Boot/Linux pinctrl -EACCES on PF2 -> I2C2 unusable).
++  */
++void ADV7535_BusRelease(void);
++
++/**
++  * @brief  Read the ADV7535 hot-plug-detect / monitor-present state.
++  * @retval true  if an HDMI sink is detected (splash should target HDMI).
++  * @retval false if no sink is detected.
++  *
++  * @note   Used for the mutually-exclusive LVDS/HDMI runtime selection.
++  */
++bool ADV7535_IsDisplayConnected(void);
++
++/**
++  * @brief  Read the sink EDID and return its PREFERRED refresh rate in Hz.
++  * @retval 50 or 60 when the preferred Detailed Timing Descriptor maps to one of
++  *         the supported 1080p buckets; 0 when the EDID is unreadable or the
++  *         preferred rate is neither (caller keeps the 60 Hz default).
++  *
++  * @note   Call after ADV7535_IsDisplayConnected() returns true (bridge powered,
++  *         HPD overridden, I2C2 held). Used to pick the 50/60 Hz H front porch
++  *         (g_hdmi_active_hfp) before the LTDC/DSI/ADV timing is programmed.
++  */
++int ADV7535_GetPreferredRefreshHz(void);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif /* ADV7535_H */
++
++/************************ (C) COPYRIGHT STMicroelectronics *****END OF FILE****/
+diff --git a/Projects/STM32MP257F-DK/Demonstrations/StarterApp_M33TD/CM33/NonSecure/FREERTOS/M33TD_NSAppCore/AppDriver/display_driver_system.c b/Projects/STM32MP257F-DK/Demonstrations/StarterApp_M33TD/CM33/NonSecure/FREERTOS/M33TD_NSAppCore/AppDriver/display_driver_system.c
+index e9df03c2..0ea5c758 100644
+--- a/Projects/STM32MP257F-DK/Demonstrations/StarterApp_M33TD/CM33/NonSecure/FREERTOS/M33TD_NSAppCore/AppDriver/display_driver_system.c
++++ b/Projects/STM32MP257F-DK/Demonstrations/StarterApp_M33TD/CM33/NonSecure/FREERTOS/M33TD_NSAppCore/AppDriver/display_driver_system.c
+@@ -118,6 +118,7 @@ static void DisplayDriver_InitFramebuffers(void)
+   }
+ 
+   fb_size = (uint32_t)display_active_panel->width * (uint32_t)display_active_panel->height;
++  fb_size *= 4U; /* ARGB8888: 4 bytes/pixel */
+   active_fb = (uint8_t *)LCD_FB_START_ADDRESS;
+   decode_fb = (uint8_t *)((uintptr_t)LCD_FB_START_ADDRESS + (uintptr_t)fb_size);
+ }
+@@ -229,7 +230,7 @@ static void DisplayDriver_SystemShowSplash(const void *param)
+                                     (int)display_active_panel->width, (int)display_active_panel->height);
+ 
+   /* Configure layer (uses internal palette captured during decode). */
+-  DisplayUtils_LTDC_ConfigLayer(decode_fb, 0, 0, (int)display_active_panel->width, (int)display_active_panel->height);
++  DisplayUtils_LTDC_ConfigLayer(decode_fb, display_active_panel->x_offset, display_active_panel->y_offset, (int)display_active_panel->width, (int)display_active_panel->height);
+ 
+   /* Flip to make decoded buffer visible, and update palette/CLUT. */
+   DisplayUtils_FlipBuffers(&active_fb, &decode_fb, LTDC_LAYER_3, true);
+@@ -243,7 +244,7 @@ static void DisplayDriver_SystemShowSplash(const void *param)
+                                     (int)display_active_panel->width, (int)display_active_panel->height);
+ 
+   /* Configure layer for the splash buffer (also loads CLUT). */
+-  DisplayUtils_LTDC_ConfigLayer(active_fb, 0, 0, (int)display_active_panel->width, (int)display_active_panel->height);
++  DisplayUtils_LTDC_ConfigLayer(active_fb, display_active_panel->x_offset, display_active_panel->y_offset, (int)display_active_panel->width, (int)display_active_panel->height);
+ #endif
+ 
+ #if defined(SPLASH_ANIMATION_ENABLED)
+diff --git a/Projects/STM32MP257F-DK/Demonstrations/StarterApp_M33TD/CM33/NonSecure/FREERTOS/M33TD_NSAppCore/AppDriver/display_panel_fhd.c b/Projects/STM32MP257F-DK/Demonstrations/StarterApp_M33TD/CM33/NonSecure/FREERTOS/M33TD_NSAppCore/AppDriver/display_panel_fhd.c
+index 4cb5cffa..ebf50261 100644
+--- a/Projects/STM32MP257F-DK/Demonstrations/StarterApp_M33TD/CM33/NonSecure/FREERTOS/M33TD_NSAppCore/AppDriver/display_panel_fhd.c
++++ b/Projects/STM32MP257F-DK/Demonstrations/StarterApp_M33TD/CM33/NonSecure/FREERTOS/M33TD_NSAppCore/AppDriver/display_panel_fhd.c
+@@ -29,6 +29,7 @@
+ /* Includes ------------------------------------------------------------------*/
+ #include "display_panel_config.h"
+ #include "main.h"
++#include "app_common.h"        /* APP_LOG_INF (LTDC bisection diag) */
+ 
+ /* Splash assets -------------------------------------------------------------*/
+ #if defined(SPLASH_ANIMATION_ENABLED)
+@@ -128,11 +129,13 @@ const display_panel_config_t display_panel_fhd =
+ #endif
+ };
+ 
+-/**
+-  * @brief Pointer to the active display panel configuration.
+-  */
+-const display_panel_config_t *display_active_panel = &display_panel_fhd;
+-
++/*
++ * NOTE: display_active_panel is intentionally NOT defined here.
++ * With HDMI_PANEL_ENABLED the active panel is selected at runtime (LVDS vs
++ * HDMI, mutually exclusive) by the auto-selector in display_panel_hdmi.c.
++ * When HDMI_PANEL_ENABLED is not defined, display_panel_hdmi.c still provides
++ * the definition pointing at this LVDS panel, preserving the original behavior.
++ */
+ /* Private functions ---------------------------------------------------------*/
+ /**
+   * @brief  Initialize the display panel.
+diff --git a/Projects/STM32MP257F-DK/Demonstrations/StarterApp_M33TD/CM33/NonSecure/FREERTOS/M33TD_NSAppCore/AppDriver/display_panel_hdmi.c b/Projects/STM32MP257F-DK/Demonstrations/StarterApp_M33TD/CM33/NonSecure/FREERTOS/M33TD_NSAppCore/AppDriver/display_panel_hdmi.c
+new file mode 100644
+index 00000000..1924302b
+--- /dev/null
++++ b/Projects/STM32MP257F-DK/Demonstrations/StarterApp_M33TD/CM33/NonSecure/FREERTOS/M33TD_NSAppCore/AppDriver/display_panel_hdmi.c
+@@ -0,0 +1,604 @@
++/**
++  ******************************************************************************
++  * @file    display_panel_hdmi.c
++  * @author  MCD Application Team
++  * @brief   HDMI (DSI -> ADV7535 bridge) panel + runtime LVDS/HDMI selector.
++  *
++  * @details
++  * The M33 splash pipeline originally supported only the LVDS panel
++  * (display_panel_fhd.c). On STM32MP257F-DK the HDMI output is a different
++  * hardware chain:
++  *
++  *     LVDS panel : LTDC -> LVDS PHY            -> LVDS panel
++  *     HDMI       : LTDC -> DSI (4 lanes) -> ADV7535 (I2C2 @0x3d) -> HDMI
++  *
++  * Because LVDS and HDMI are mutually exclusive on this board, this file adds:
++  *   - a HDMI hardware bring-up that reuses the exact 1024x600 timing and the
++  *     same splash assets as the LVDS panel (only the output stage changes);
++  *   - a mutable "auto" panel that, at init time, detects whether an HDMI sink
++  *     is present (ADV7535 HPD) and brings up the corresponding output.
++  *
++  * This keeps the shared display engine (display_driver_system.c) unchanged:
++  * it still drives everything through `display_active_panel`.
++  ******************************************************************************
++  * @attention
++  *
++  * Copyright (c) 2025 STMicroelectronics.
++  * All rights reserved.
++  *
++  * This software is licensed under terms that can be found in the LICENSE file
++  * in the root directory of this software component.
++  * If no LICENSE file comes with this software, it is provided AS-IS.
++  *
++  ******************************************************************************
++  */
++
++/* Includes ------------------------------------------------------------------*/
++#include "display_panel_config.h"
++#include "main.h"
++
++/* The LVDS panel descriptor is the single source of truth for geometry and
++ * splash assets (both outputs share the same 1024x600 content). */
++extern const display_panel_config_t display_panel_fhd;
++
++#if defined(HDMI_PANEL_ENABLED)
++
++#include <stdio.h>         /* printf (synchronous, survives async-logger tail-loss) */
++#include "adv7535.h"
++#include "app_common.h"   /* APP_LOG_INF */
++#include "tfm_scmi_api.h"  /* tfm_scmi_req, PSA_SCMI_ERR_SUCCESS */
++
++/* SCMI clock protocol (TF-M SCMI service). The TF-M message header packs the
++ * protocol id at bit10 and the message id at bit0 (same layout scmi_mgr_task
++ * uses for SYS_POWER). flexgen27 (ck_ker_ltdc) is delegated to the M33_NS SCMI
++ * agent (scmi_m33 clk-list in the TF-M DT), so its rate MUST be set through
++ * SCMI: a direct RCC FINDIV write from NS is RIF-blocked and silently ignored. */
++#define SCMI_PROTOCOL_CLOCK   0x14U
++#define SCMI_CLOCK_RATE_SET   0x05U
++#define SCMI_CLK_FLEXGEN_27   27U       /* CK_SCMI_FLEXGEN_27 = ck_ker_ltdc (st,stm32mp25-rcc.h) */
++#define SCMI_MSG(prot, id)    (((uint32_t)(prot) << 10) | (uint32_t)(id))
++#define HDMI_LTDC_PIXCLK_HZ   HDMI_PIXCLK_HZ   /* per-mode pixel clock (hdmi_video_mode.h) */
++
++/* Bring-up diagnostics gate. The HDMI bring-up TAIL (step 3/4 onward: LTDC
++ * re-latch, HAL_DSI_Start, the diag@B/@C register probes, ADV dump) runs AFTER
++ * the A35 copro grabs the shared UART, where async APP_LOG is dropped - so it
++ * uses synchronous printf. These probes are the only HDMI splash visibility in
++ * the field, so they are kept ON even in release (NDEBUG) builds. Define
++ * HDMI_BRINGUP_DIAG=0 explicitly to strip every diag print AND its register
++ * reads. Pre-copro setup logging stays on APP_LOG. */
++#ifndef HDMI_BRINGUP_DIAG
++#  define HDMI_BRINGUP_DIAG 1
++#endif
++
++#if HDMI_BRINGUP_DIAG
++#  define HDMI_DIAG_PRINTF(...)  printf(__VA_ARGS__)
++#else
++#  define HDMI_DIAG_PRINTF(...)  ((void)0)
++#endif
++
++/* Handles defined in main.c */
++extern LTDC_HandleTypeDef hLtdcHandler;
++extern DSI_HandleTypeDef  hdsi_F;
++
++/* Private variables ---------------------------------------------------------*/
++static bool g_hdmi_selected = false;
++
++/* Runtime-selected HDMI H front porch (pixels): defaults to the compile-time
++ * HDMI_HFP (1080p60), raised to HDMI_HFP_50HZ when the sink EDID prefers 50 Hz.
++ * Declared extern in hdmi_video_mode.h; read by the LTDC + DSI HLINE (main.c)
++ * and the ADV7535 internal timing generator (adv7535.c). */
++volatile uint32_t g_hdmi_active_hfp = HDMI_HFP;
++
++/* Private function prototypes -----------------------------------------------*/
++static void auto_panel_init(void);
++static void auto_panel_power_on(void);
++static void auto_panel_power_off(void);
++static void hdmi_hw_init(void);
++static void hdmi_hw_power_off(void);
++static void hdmi_set_ltdc_pixel_clock(uint32_t rate_hz);
++
++/**
++  * @brief Mutable "auto" panel populated at runtime from the detected output.
++  * @note  The active geometry/assets are copied from display_panel_fhd during
++  *        auto_panel_init(), before the shared engine reads them.
++  */
++static display_panel_config_t g_auto_panel =
++{
++  .type      = DISPLAY_PANEL_FHD,
++  .name      = "AUTO (LVDS/HDMI)",
++  .width     = 0,
++  .height    = 0,
++  .init      = auto_panel_init,
++  .power_on  = auto_panel_power_on,
++  .power_off = auto_panel_power_off,
++#if defined(SPLASH_ANIMATION_ENABLED)
++  .animation_frames      = 0,
++  .animation_frame_count = 0,
++  .animation_fps         = 0,
++#else
++  .splash_bmp = 0,
++#endif
++};
++
++/**
++  * @brief Active panel: the runtime auto-selector.
++  */
++const display_panel_config_t *display_active_panel = &g_auto_panel;
++
++/* Private functions ---------------------------------------------------------*/
++
++/**
++  * @brief  Set the LTDC pixel clock (flexgen27 / ck_ker_ltdc) via SCMI.
++  * @param  rate_hz  target rate in Hz (74.25 MHz for 720p60).
++  * @note   Mirrors Linux clk_set_rate(ltdc_pixclk) driven by the panel-timing
++  *         clock-frequency. Required because flexgen27 is SCMI/secure-owned; the
++  *         HAL RCC divider write in HAL_DSI_MspInit is RIF-blocked on the M33 NS.
++  */
++static void hdmi_set_ltdc_pixel_clock(uint32_t rate_hz)
++{
++  uint32_t in_buf[5];
++  uint32_t out_buf[2] = {0};
++
++  in_buf[0] = SCMI_MSG(SCMI_PROTOCOL_CLOCK, SCMI_CLOCK_RATE_SET);
++  in_buf[1] = 0U;                  /* flags: synchronous, round down          */
++  in_buf[2] = SCMI_CLK_FLEXGEN_27; /* clock id = ck_ker_ltdc                  */
++  in_buf[3] = rate_hz;             /* rate LSB                                */
++  in_buf[4] = 0U;                  /* rate MSB                                */
++
++  int ret = tfm_scmi_req(in_buf, sizeof(in_buf), out_buf, sizeof(out_buf));
++  if ((ret != PSA_SCMI_ERR_SUCCESS) || (out_buf[1] != 0U))
++  {
++    APP_LOG_WARN("HDMI", "SCMI clock rate-set failed (ret=%d status=%ld); pixel clock unchanged",
++                 ret, (long)out_buf[1]);
++  }
++  else
++  {
++    APP_LOG_INF("HDMI", "SCMI: ck_ker_ltdc (flexgen27) set to %lu Hz", (unsigned long)rate_hz);
++  }
++}
++
++/**
++  * @brief  HDMI output hardware bring-up: LTDC -> DSI -> ADV7535.
++  * @note   Outputs a standard 1920x1080p60 frame; the 1024x600 splash content
++  *         is centered (letterboxed) via the LTDC layer window offset.
++  */
++static void hdmi_hw_init(void)
++{
++  APP_LOG_INF("HDMI", "bring-up: LTDC -> DSI -> ADV7535");
++
++  /* Acquire the LTDC + DSI hardware (RIF). */
++  if (ResMgr_Request(RESMGR_RESOURCE_RIFSC, STM32MP25_RIFSC_LTDC_CMN_ID) != RESMGR_STATUS_ACCESS_OK)
++  {
++    Error_Handler();
++  }
++  if (ResMgr_Request(RESMGR_RESOURCE_RIFSC, STM32MP25_RIFSC_LTDC_ROT_ID) != RESMGR_STATUS_ACCESS_OK)
++  {
++    Error_Handler();
++  }
++  if (ResMgr_Request(RESMGR_RESOURCE_RIFSC, STM32MP25_RIFSC_LTDC_L2_ID) != RESMGR_STATUS_ACCESS_OK)
++  {
++    Error_Handler();
++  }
++  if (ResMgr_Request(RESMGR_RESOURCE_RIFSC, STM32MP25_RIFSC_DSI_CMN_ID) != RESMGR_STATUS_ACCESS_OK)
++  {
++    Error_Handler();
++  }
++  if (ResMgr_Request(RESMGR_RESOURCE_RIFSC, STM32MP25_RIFSC_I2C2_ID) != RESMGR_STATUS_ACCESS_OK)
++  {
++    Error_Handler();
++  }
++
++  /* Set the 720p pixel clock (74.25 MHz) on flexgen27 via SCMI BEFORE the LTDC
++   * starts scanning. Direct RCC divider writes from NS are RIF-blocked, so the
++   * clock stays at the TF-M boot default (148.5 MHz) without this request. */
++  hdmi_set_ltdc_pixel_clock(HDMI_LTDC_PIXCLK_HZ);
++
++  /* Configure the DSI host + D-PHY (4 lanes, 1080p HDMI video timing). */
++  MX_DSI_Init();
++  APP_LOG_DBG("HDMI", "step 1/4: MX_DSI_Init done");
++
++  /* Route the LTDC pixel clock to ck_ker_ltdc (flexgen27, running 148.5MHz) via
++   * the SYSCFG mux, as Linux/u-boot do, so the LTDC register block powers up and
++   * responds. Default mux = txbyteclk (not running here) -> LTDC regs read RAZ/WI.
++   * PIXEL_CLK_SEL: 0=txbyteclk 1=clk_pix_lvds 2=ck_ker_ltdc. */
++  MODIFY_REG(SYSCFG->DISPLAYCLKCR, SYSCFG_DISPLAYCLKCR_PIXEL_CLK_SEL_Msk,
++             (2U << SYSCFG_DISPLAYCLKCR_PIXEL_CLK_SEL_Pos));
++  APP_LOG_DBG("HDMI", "SYSCFG DISPLAYCLKCR=0x%08lX (pixel clk -> ck_ker_ltdc)",
++              (unsigned long)SYSCFG->DISPLAYCLKCR);
++
++  /* Configure the LTDC for the 1920x1080 HDMI output (the 1024x600 content is
++   * centered via the layer window offset; LTDC has no scaler). */
++  LTDC_ColorTypeDef Color = {0x00, 0x00, 0x00};
++  MX_LTDC_Init_HDMI(Color, LTDC_PIXEL_FORMAT_RGB565);
++  APP_LOG_DBG("HDMI", "step 2/4: MX_LTDC_Init done");
++
++  /* Readback A: did the LTDC timing writes stick right after config? Compared
++   * with the post-DSI diag below to tell "writes never stuck" (clock/reset/RIF
++   * at config time) from "something after step 2 wiped the LTDC". */
++  {
++    uint32_t ck_ltdc = HAL_RCCEx_GetPeriphCLKFreq(RCC_PERIPHCLK_LTDC);
++    APP_LOG_DBG("HDMI", "LTDC diag@A(post-init): ck_ltdc=%lu Hz clk_en=%lu GCR=0x%08lX (LTDCEN=%lu) AWCR=0x%08lX BPCR=0x%08lX",
++                (unsigned long)ck_ltdc,
++                (unsigned long)(__HAL_RCC_LTDC_IS_CLK_ENABLED() ? 1U : 0U),
++                (unsigned long)hLtdcHandler.Instance->GCR,
++                (unsigned long)(hLtdcHandler.Instance->GCR & 0x1U),
++                (unsigned long)hLtdcHandler.Instance->AWCR,
++                (unsigned long)hLtdcHandler.Instance->BPCR);
++    /* flexgen ch27 = ck_ltdc source. FINDIV bit6=enable, XBAR bit7=busy/not-ready.
++     * If these don't reflect my PLL8/4 request, NS can't drive the flexgen (it's
++     * secure-owned) and ck_ltdc isn't really running -> LTDC regs stay dead. */
++    APP_LOG_DBG("HDMI", "LTDC diag@A: flexgen27 PREDIV=0x%08lX FINDIV=0x%08lX (en=%lu) XBAR=0x%08lX (rdy=%lu)",
++                (unsigned long)RCC->PREDIVxCFGR[27],
++                (unsigned long)RCC->FINDIVxCFGR[27],
++                (unsigned long)((RCC->FINDIVxCFGR[27] >> 6) & 0x1U),
++                (unsigned long)RCC->XBARxCFGR[27],
++                (unsigned long)(((RCC->XBARxCFGR[27] & 0x80U) == 0U) ? 1U : 0U));
++    /* DECISIVE: is the SECURE-owned PLL8 (flexgen27/28 root, 594MHz) actually
++     * locked?  ck_ltdc=148.5M above is HAL math on the flexgen config, NOT a
++     * measurement -- if PLL8 never locks, flexgen27 outputs nothing and the LTDC
++     * scan counter (CDSR) stays frozen even though every config reg is correct.
++     * RCC->PLL8CFGR1: bit8=PLLEN, bit24=PLLRDY. Also dump flexgen27/28 XBAR src
++     * field [5:0] (expect XBAR_SRC_PLL8) to confirm both point at PLL8. */
++    APP_LOG_DBG("HDMI", "LTDC diag@A: PLL8CFGR1=0x%08lX (EN=%lu RDY=%lu) CFGR2=0x%08lX CFGR3=0x%08lX | XBAR27src=%lu XBAR28src=%lu",
++                (unsigned long)RCC->PLL8CFGR1,
++                (unsigned long)((RCC->PLL8CFGR1 >> 8) & 0x1U),
++                (unsigned long)((RCC->PLL8CFGR1 >> 24) & 0x1U),
++                (unsigned long)RCC->PLL8CFGR2,
++                (unsigned long)RCC->PLL8CFGR3,
++                (unsigned long)(RCC->XBARxCFGR[27] & 0x3FU),
++                (unsigned long)(RCC->XBARxCFGR[28] & 0x3FU));
++    /* Decisive test: is the LTDC register block itself responding? Write a
++     * harmless scratch value to BCCR (background colour) and read it back. If
++     * readback==0 the LTDC APB interface is dead (held in reset / bus clock not
++     * reaching it / RIF RAZ-WI), independent of the pixel clock. If readback
++     * matches, the interface works and GCR=0 is a different problem.
++     * Also dump the raw RCC->LTDCCFGR gate/reset register. */
++    hLtdcHandler.Instance->BCCR = 0x00ABCDEFU;
++    APP_LOG_DBG("HDMI", "LTDC diag@A: BCCR wr=0x00ABCDEF rd=0x%08lX  RCC->LTDCCFGR=0x%08lX (RST=%lu EN=%lu)",
++                (unsigned long)hLtdcHandler.Instance->BCCR,
++                (unsigned long)RCC->LTDCCFGR,
++                (unsigned long)(RCC->LTDCCFGR & 0x1U),
++                (unsigned long)((RCC->LTDCCFGR >> 1) & 0x1U));
++  }
++
++  /* Program the ADV7535 DSI-to-HDMI bridge over I2C2. */
++  if (ADV7535_Init((uint32_t)display_panel_fhd.width, (uint32_t)display_panel_fhd.height) != 0)
++  {
++    Error_Handler();
++  }
++  HDMI_DIAG_PRINTF("[NS] [INF] [HDMI] step 3/4: ADV7535_Init done\r\n");
++
++  /* NOTE: the DSI video wrapper (WCR.DSIEN, via HAL_DSI_Start) is deliberately
++   * NOT enabled here. It is started below, AFTER the LTDC is scanning, mirroring
++   * Linux: the CRTC/LTDC atomic_enable runs before the DSI bridge phy_power_on
++   * sets DSIEN. Enabling DSIEN while the LTDC is idle leaves the DSI video FIFO
++   * with no coherent producer at start-of-stream and latches a steady LPWRE
++   * (ISR1 bit7 = LTDC payload write error) that never recovers. */
++
++  /* Start the LTDC scan counter with the pixel clock CONFIRMED live. All clock
++   * config is byte-identical to the working A35 path (PLL8 locked RDY=1,
++   * flexgen27 en/rdy, mux=idx2=ck_ker_ltdc 148.5MHz) yet CDSR stayed frozen,
++   * because LTDCEN was asserted early (during LTDC init) before the mux/DSI
++   * consumers were live, so the counter never latched a clean start-of-frame.
++   * Linux asserts LTDCEN LAST in ltdc atomic_enable, after clk_set_parent +
++   * clk_set_rate. Mirror that: force mux=idx2, then re-latch LTDCEN 0->1 now that
++   * the clock is streaming, with an immediate shadow reload so timing takes. */
++  MODIFY_REG(SYSCFG->DISPLAYCLKCR, SYSCFG_DISPLAYCLKCR_PIXEL_CLK_SEL_Msk,
++             (2U << SYSCFG_DISPLAYCLKCR_PIXEL_CLK_SEL_Pos));
++  __HAL_LTDC_DISABLE(&hLtdcHandler);
++  HAL_Delay(2);
++  __HAL_LTDC_ENABLE(&hLtdcHandler);
++  __HAL_LTDC_RELOAD_IMMEDIATE_CONFIG(&hLtdcHandler);
++
++  /* LTDC is now scanning into the DSI DPI input. Enable the DSI video wrapper so
++   * it starts draining the video FIFO with a live, coherent pixel producer
++   * (Linux order: CRTC enabled -> bridge DSIEN). This is the fix for the steady
++   * LPWRE seen when DSIEN was asserted before the LTDC scanned. */
++  HAL_Delay(2);
++  HDMI_DIAG_PRINTF("[NS] [INF] [HDMI] step 4/5: calling HAL_DSI_Start (after LTDC scanning)...\r\n");
++  if (HAL_DSI_Start(&hdsi_F) != HAL_OK)
++  {
++    Error_Handler();
++  }
++  HDMI_DIAG_PRINTF("[NS] [INF] [HDMI] step 4/5: HAL_DSI_Start returned OK\r\n");
++
++#ifdef HDMI_DSI_FORCE_SHADOW_UPDATE
++  /* Experiment: force the video timing shadow to load. If the diag@B shadow regs
++   * (VHSACCR/VLCCR/...) read 0, the FSM never copied config->shadow, so the ADV
++   * is clocked with zero H/V timing. Enable shadow control (EN) then request an
++   * update (UR); the DSI clears UR when the copy completes. */
++  hdsi_F.Instance->VSCR |= DSI_VSCR_EN;
++  hdsi_F.Instance->VSCR |= DSI_VSCR_UR;
++  {
++    uint32_t guard = 0U;
++    while ((hdsi_F.Instance->VSCR & DSI_VSCR_UR) != 0U && guard++ < 100000U)
++    {
++      /* spin until the DSI acknowledges the shadow copy */
++    }
++    HDMI_DIAG_PRINTF("[NS] [INF] [HDMI] shadow update forced: VSCR=0x%08lX (guard=%lu)\r\n",
++                (unsigned long)hdsi_F.Instance->VSCR, (unsigned long)guard);
++  }
++#endif /* HDMI_DSI_FORCE_SHADOW_UPDATE */
++
++  /* Let the LTDC scan a few frames so the DSI delivers a stable continuous HS
++   * clock + video before resetting the bridge's internal timing generator. */
++  HAL_Delay(20);
++
++  /* Now that the LTDC is scanning and the DSI video stream is live, reset/lock
++   * the ADV7535 internal timing generator onto it (Linux enables the CRTC first,
++   * then the bridge). Must happen while I2C2 is still held. */
++  {
++    int tg = ADV7535_StartTimingGen();
++    if (tg != 0)
++    {
++      HDMI_DIAG_PRINTF("[NS] [WRN] [HDMI] ADV7535 timing-gen re-lock failed (%d)\r\n", tg);
++    }
++    else
++    {
++      HDMI_DIAG_PRINTF("[NS] [INF] [HDMI] step 5/5: timing-gen re-locked to live DSI\r\n");
++    }
++  }
++
++  /* Diagnostics: confirm the LTDC counter is now scanning. CDSR bits reflect the
++   * live scan position (VDES/HDES/VSYNCS/HSYNCS); non-zero across spaced reads
++   * means the counter advances. Three identical 0 reads would mean still frozen. */
++#if HDMI_BRINGUP_DIAG
++  {
++    uint32_t ck_ltdc = HAL_RCCEx_GetPeriphCLKFreq(RCC_PERIPHCLK_LTDC);
++    uint32_t gcr  = hLtdcHandler.Instance->GCR;
++    uint32_t cdsr0 = hLtdcHandler.Instance->CDSR;
++    HAL_Delay(5);
++    uint32_t cdsr1 = hLtdcHandler.Instance->CDSR;
++    HAL_Delay(5);
++    uint32_t cdsr2 = hLtdcHandler.Instance->CDSR;
++    uint32_t awcr = hLtdcHandler.Instance->AWCR;
++    uint32_t bpcr = hLtdcHandler.Instance->BPCR;
++    uint32_t twcr = hLtdcHandler.Instance->TWCR;
++    uint32_t sscr = hLtdcHandler.Instance->SSCR;
++    /* SYNCHRONOUS printf (not async APP_LOG): the A35 copro grabs the shared UART
++     * console right after "bridge bring-up", so async APP_LOG lines emitted here
++     * are LOST. printf writes the UART directly and survives the handoff window. */
++    printf("[NS] [INF] [HDMI] LTDC diag@B(post-DSI): ck_ltdc=%lu Hz GCR=0x%08lX (LTDCEN=%lu) CDSR(+5ms x3)=%08lX/%08lX/%08lX\r\n",
++                (unsigned long)ck_ltdc, (unsigned long)gcr,
++                (unsigned long)(gcr & 0x1U),
++                (unsigned long)cdsr0, (unsigned long)cdsr1, (unsigned long)cdsr2);
++    printf("[NS] [INF] [HDMI] LTDC diag@B: SSCR=0x%08lX BPCR=0x%08lX AWCR=0x%08lX TWCR=0x%08lX (TWCR width @50Hz must be 2640)\r\n",
++                (unsigned long)sscr, (unsigned long)bpcr,
++                (unsigned long)awcr, (unsigned long)twcr);
++  }
++
++  /* DSI output-stage probe: PSR tells us the D-PHY state feeding the ADV7535.
++   * PL=1 PHY PLL locked. PSSC=0 => clock lane is OUT of stop-state = actively
++   * driving the continuous HS clock the ADV needs (PSSC=1 => clock lane idle in
++   * LP-11 => ADV sees no clock => "No signal"). PSS0..3=0 => data lanes active
++   * in HS. MCR bit0 (CMDM) must be 0 (video mode, not command mode). ISR0/ISR1
++   * flag PHY/acknowledge errors; WISR is the wrapper status. */
++  {
++    uint32_t psr  = hdsi_F.Instance->PSR;
++    uint32_t mcr  = hdsi_F.Instance->MCR;
++    uint32_t vmcr = hdsi_F.Instance->VMCR;
++    uint32_t wcr  = hdsi_F.Instance->WCR;
++    uint32_t wisr = hdsi_F.Instance->WISR;
++    printf("[NS] [INF] [HDMI] DSI diag@B: PSR=0x%08lX (PL=%lu PSSC=%lu PSS0=%lu PSS1=%lu PSS2=%lu PSS3=%lu)\r\n",
++                (unsigned long)psr,
++                (unsigned long)((psr & DSI_PSR_PL_Msk)   ? 1U : 0U),
++                (unsigned long)((psr & DSI_PSR_PSSC_Msk) ? 1U : 0U),
++                (unsigned long)((psr & DSI_PSR_PSS0_Msk) ? 1U : 0U),
++                (unsigned long)((psr & DSI_PSR_PSS1_Msk) ? 1U : 0U),
++                (unsigned long)((psr & DSI_PSR_PSS2_Msk) ? 1U : 0U),
++                (unsigned long)((psr & DSI_PSR_PSS3_Msk) ? 1U : 0U));
++    printf("[NS] [INF] [HDMI] DSI diag@B: MCR=0x%08lX (CMDM=%lu) VMCR=0x%08lX WCR=0x%08lX WISR=0x%08lX\r\n",
++                (unsigned long)mcr, (unsigned long)(mcr & 0x1U),
++                (unsigned long)vmcr, (unsigned long)wcr, (unsigned long)wisr);
++
++    /* Shadow ("current") timing regs: these are what the video FSM is ACTUALLY
++     * clocking out this frame. Before HAL_DSI_Start they read 0 (not yet latched);
++     * if they are STILL 0 here (post-start) the shadow never loaded VHSACR->VHSACCR
++     * and the ADV is being fed zero H/V timing. DECISIVE for the Panasonic 50Hz
++     * no-sync: VLCCR is the total-line byteclk count, so it MUST read 1980 at 50Hz
++     * (HLINE=2640) and 1650 at 60Hz (HLINE=2200). If VLCCR reads 1650 while EDID
++     * selected 50Hz, the longer 50Hz line never latched into the shadow (stuck at
++     * 60Hz timing) => ADV cannot lock. Other config: VHSACCR=33 VHBPCCR=111 VVACCR=1080. */
++    printf("[NS] [INF] [HDMI] DSI diag@B: shadow VHSACCR=%lu VHBPCCR=%lu VLCCR=%lu (50Hz->1980 60Hz->1650) VVSACCR=%lu VVBPCCR=%lu VVFPCCR=%lu VVACCR=%lu VSCR=0x%08lX\r\n",
++           (unsigned long)hdsi_F.Instance->VHSACCR,
++           (unsigned long)hdsi_F.Instance->VHBPCCR,
++           (unsigned long)hdsi_F.Instance->VLCCR,
++           (unsigned long)hdsi_F.Instance->VVSACCR,
++           (unsigned long)hdsi_F.Instance->VVBPCCR,
++           (unsigned long)hdsi_F.Instance->VVFPCCR,
++           (unsigned long)hdsi_F.Instance->VVACCR,
++           (unsigned long)hdsi_F.Instance->VSCR);
++
++    /* ISR0/ISR1 error flags are clear-on-read. Sample 3x across ~30ms: the first
++     * read clears any errors latched during the LTDC re-latch dance; if LPWRE
++     * (ISR1 bit7 = LTDC payload write error = video FIFO under/overflow) keeps
++     * RE-asserting on the later reads, the LTDC<->DSI payload path is failing
++     * steady-state (real). If it clears to 0 and stays, the earlier LPWRE was a
++     * one-shot transient from disable/enable and is NOT the no-signal cause. */
++    {
++      uint32_t i0a = hdsi_F.Instance->ISR0;
++      uint32_t i1a = hdsi_F.Instance->ISR1;
++      HAL_Delay(15);
++      uint32_t i0b = hdsi_F.Instance->ISR0;
++      uint32_t i1b = hdsi_F.Instance->ISR1;
++      HAL_Delay(15);
++      uint32_t i0c = hdsi_F.Instance->ISR0;
++      uint32_t i1c = hdsi_F.Instance->ISR1;
++      /* ISR1 bits of interest: bit0 TOHSTX bit1 TOLPRX (timeouts), bit2 ECCSE
++       * bit3 ECCME (ECC single/multi), bit4 CRCE (CRC), bit5 PSE, bit6 EOTPE,
++       * bit7 LPWRE (LTDC payload/FIFO). Steady CRCE/ECCME across the 3 reads =>
++       * D-PHY HS bit errors (sparkle); steady LPWRE => video FIFO under/overflow;
++       * all-0 => DSI transport clean and any residual instability is downstream
++       * (ADV/TMDS/analog). */
++      printf("[NS] [INF] [HDMI] DSI diag@B: ISR0(x3)=%08lX/%08lX/%08lX ISR1(x3)=%08lX/%08lX/%08lX (CRCE=b4 ECCME=b3 LPWRE=b7)\r\n",
++             (unsigned long)i0a, (unsigned long)i0b, (unsigned long)i0c,
++             (unsigned long)i1a, (unsigned long)i1b, (unsigned long)i1c);
++    }
++  }
++
++  /* diag@C: DECISIVE scan check. The diag@B reads can be inconclusive - even a
++   * WORKING 60Hz sink shows shadow=0 (shadow feature off) and a mostly-0 CDSR
++   * here, because CDSR is a level-status snapshot and 50Hz's longer blanking
++   * biases a single sample. Two robust instruments instead:
++   *  (1) DSI PLAIN config regs (VLCR/...): the ground-truth ACTIVE timing when
++   *      the shadow feature is disabled. VLCR MUST be 1980 at 50Hz (2200->1650
++   *      at 60Hz); a 60Hz value while EDID picked 50Hz means the DSI host never
++   *      latched the longer line and the LTDC<->DSI DPI handshake mismatches.
++   *  (2) LTDC CPSR = live scan position (CXPOS[31:16]|CYPOS[15:0]). Sampled 8x
++   *      ~3ms apart: if the value CHANGES the counter is scanning; if identical
++   *      across all 8 the LTDC is frozen. This is what CDSR could not tell us. */
++  {
++    HAL_Delay(10);   /* small settle; CPSR delta does not need steady state */
++    uint32_t vlcr   = hdsi_F.Instance->VLCR;
++    uint32_t vhsacr = hdsi_F.Instance->VHSACR;
++    uint32_t vhbpcr = hdsi_F.Instance->VHBPCR;
++    uint32_t vvsacr = hdsi_F.Instance->VVSACR;
++    uint32_t vvbpcr = hdsi_F.Instance->VVBPCR;
++    uint32_t vvfpcr = hdsi_F.Instance->VVFPCR;
++    uint32_t vvacr  = hdsi_F.Instance->VVACR;
++    printf("[NS] [INF] [HDMI] DSI diag@C: CONFIG VLCR=%lu (50Hz->1980 60Hz->1650) VHSACR=%lu VHBPCR=%lu VVSACR=%lu VVBPCR=%lu VVFPCR=%lu VVACR=%lu\r\n",
++           (unsigned long)vlcr, (unsigned long)vhsacr, (unsigned long)vhbpcr,
++           (unsigned long)vvsacr, (unsigned long)vvbpcr, (unsigned long)vvfpcr,
++           (unsigned long)vvacr);
++
++    uint32_t cpsr[8];
++    uint32_t k;
++    for (k = 0U; k < 8U; k++)
++    {
++      cpsr[k] = hLtdcHandler.Instance->CPSR;
++      HAL_Delay(3);
++    }
++    printf("[NS] [INF] [HDMI] LTDC diag@C: CPSR x8 (CXPOS<<16|CYPOS) = %08lX %08lX %08lX %08lX %08lX %08lX %08lX %08lX  (must CHANGE if scanning; all-equal=frozen)\r\n",
++           (unsigned long)cpsr[0], (unsigned long)cpsr[1], (unsigned long)cpsr[2], (unsigned long)cpsr[3],
++           (unsigned long)cpsr[4], (unsigned long)cpsr[5], (unsigned long)cpsr[6], (unsigned long)cpsr[7]);
++  }
++#endif /* HDMI_BRINGUP_DIAG */
++
++  /* ADV7535 output-stage probe: read back what we programmed so the log shows
++   * whether the bridge latched it and whether the internal timing generator is
++   * running against the live DSI. Main map: 0x41 power, 0x42 status(HPD/msen).
++   * CEC/DSI map: 0x1C lanes, 0x27 timing-gen, 0x16 pixel-clk div, 0x03 hdmi-en. */
++  ADV7535_DumpStatus();
++
++  /* Release everything not needed while streaming so the A35/Linux side keeps
++   * ownership. I2C2 was only needed to program the ADV7535; the DSI video
++   * stream does not use it. Fully drop the I2C2 bus (GPIOF PF2/PF0 pins, GPIOF
++   * clock, RIFSC I2C2) FIRST - just releasing the RIFSC peripheral grant left
++   * PF2/PF0 held, faulting U-Boot/Linux pinctrl (-EACCES on PF2). Only LTDC L2
++   * (the scanned-out layer) stays held, released later via the Linux stop-splash
++   * handshake (same as LVDS). */
++  ADV7535_BusRelease();
++  ResMgr_Release(RESMGR_RESOURCE_RIFSC, STM32MP25_RIFSC_LTDC_CMN_ID);
++  ResMgr_Release(RESMGR_RESOURCE_RIFSC, STM32MP25_RIFSC_LTDC_ROT_ID);
++  ResMgr_Release(RESMGR_RESOURCE_RIFSC, STM32MP25_RIFSC_DSI_CMN_ID);
++  ResMgr_Release(RESMGR_RESOURCE_RIFSC, STM32MP25_RIFSC_I2C2_ID);
++
++  APP_LOG_INF("HDMI", "bring-up complete, DSI video streaming");
++}
++
++/**
++  * @brief  HDMI output power-off / teardown.
++  */
++static void hdmi_hw_power_off(void)
++{
++  /* I2C2 (and its GPIOF pins) was already handed back to the A35 at the end of
++   * hdmi_hw_init(); Linux now owns the ADV7535 over I2C2. Do NOT re-acquire it
++   * here - only tear down the DSI + LTDC the M33 still owns. The ADV7535 simply
++   * loses its DSI input when the stream stops; Linux re-programs it. */
++  (void)HAL_DSI_Stop(&hdsi_F);
++  (void)HAL_DSI_DeInit(&hdsi_F);
++  (void)HAL_LTDC_DeInit(&hLtdcHandler);
++}
++
++/**
++  * @brief  Auto panel init: select LVDS or HDMI (mutually exclusive) and bring
++  *         up the corresponding output.
++  */
++static void auto_panel_init(void)
++{
++  /* Inherit geometry and splash assets from the LVDS descriptor: both outputs
++   * display the same 1024x600 content. Done before the shared engine reads
++   * width/height/frames. */
++  g_auto_panel.width  = display_panel_fhd.width;
++  g_auto_panel.height = display_panel_fhd.height;
++#if defined(SPLASH_ANIMATION_ENABLED)
++  g_auto_panel.animation_frames      = display_panel_fhd.animation_frames;
++  g_auto_panel.animation_frame_count = display_panel_fhd.animation_frame_count;
++  g_auto_panel.animation_fps         = display_panel_fhd.animation_fps;
++#else
++  g_auto_panel.splash_bmp = display_panel_fhd.splash_bmp;
++#endif
++
++  /* Detect an HDMI sink via the ADV7535 hot-plug status. */
++  g_hdmi_selected = ADV7535_IsDisplayConnected();
++
++  if (g_hdmi_selected)
++  {
++#if defined(HDMI_EDID_DYNAMIC_5060)
++    /* Pick the 50/60 Hz H front porch from the sink EDID preferred timing before
++     * any LTDC/DSI/ADV timing is programmed. 1080p50 and 1080p60 share the pixel
++     * clock (148.5 MHz) and the DSI link (891 Mbps, 4 lanes); only HFP differs
++     * (88 <-> 528), so this is PHY-safe. Unknown/60 Hz keeps the default. */
++    int pref_hz = ADV7535_GetPreferredRefreshHz();
++    g_hdmi_active_hfp = (pref_hz == 50) ? HDMI_HFP_50HZ : HDMI_HFP_60HZ;
++    APP_LOG_INF("HDMI", "EDID preferred refresh=%dHz -> HFP=%lu (htotal=%lu)",
++                pref_hz, (unsigned long)g_hdmi_active_hfp,
++                (unsigned long)(HDMI_WIDTH + HDMI_HSYNC + HDMI_HBP + g_hdmi_active_hfp));
++#endif
++    /* Center the splash content inside the HDMI active area (per-mode). */
++    g_auto_panel.x_offset = (HDMI_WIDTH  - g_auto_panel.width)  / 2;
++    g_auto_panel.y_offset = (HDMI_HEIGHT - g_auto_panel.height) / 2;
++    g_auto_panel.name = "HDMI (ADV7535)";
++    APP_LOG_INF("HDMI", "output selected: HDMI %ux%u, content %ux%u @ (%d,%d)",
++                (unsigned)HDMI_WIDTH, (unsigned)HDMI_HEIGHT,
++                (unsigned)g_auto_panel.width, (unsigned)g_auto_panel.height,
++                g_auto_panel.x_offset, g_auto_panel.y_offset);
++    hdmi_hw_init();
++  }
++  else
++  {
++    g_auto_panel.x_offset = 0;
++    g_auto_panel.y_offset = 0;
++    g_auto_panel.name = "LVDS (ETML FHD)";
++    APP_LOG_INF("HDMI", "output selected: LVDS (no HDMI sink)");
++    if (display_panel_fhd.init != 0)
++    {
++      display_panel_fhd.init();  /* existing LVDS bring-up */
++    }
++  }
++}
++
++/**
++  * @brief  Auto panel power-on hook (delegates to the selected output).
++  */
++static void auto_panel_power_on(void)
++{
++  if (!g_hdmi_selected && (display_panel_fhd.power_on != 0))
++  {
++    display_panel_fhd.power_on();
++  }
++}
++
++/**
++  * @brief  Auto panel power-off hook (delegates to the selected output).
++  */
++static void auto_panel_power_off(void)
++{
++  if (g_hdmi_selected)
++  {
++    hdmi_hw_power_off();
++  }
++  else if (display_panel_fhd.power_off != 0)
++  {
++    display_panel_fhd.power_off();
++  }
++}
++
++#else /* !HDMI_PANEL_ENABLED */
++
++/* HDMI disabled: preserve the original behavior (LVDS is the active panel). */
++const display_panel_config_t *display_active_panel = &display_panel_fhd;
++
++#endif /* HDMI_PANEL_ENABLED */
++
++/************************ (C) COPYRIGHT STMicroelectronics *****END OF FILE****/
+diff --git a/Projects/STM32MP257F-DK/Demonstrations/StarterApp_M33TD/CMakeLists.txt b/Projects/STM32MP257F-DK/Demonstrations/StarterApp_M33TD/CMakeLists.txt
+index 115b9623..c3687da9 100644
+--- a/Projects/STM32MP257F-DK/Demonstrations/StarterApp_M33TD/CMakeLists.txt
++++ b/Projects/STM32MP257F-DK/Demonstrations/StarterApp_M33TD/CMakeLists.txt
+@@ -68,6 +68,11 @@ else()
+ 	add_definitions(-DFAULT_EXCEPTION_BACKTRACE_ENABLE=0)
+ endif()
+ 
++# Release hygiene: the HDMI bring-up diagnostics (step 3/4..5/5, LTDC/DSI
++# diag@B/@C) and the ADV7535 register dump are ON by default (even under NDEBUG)
++# for field visibility. Uncomment to strip them from a release build.
++add_definitions(-DHDMI_BRINGUP_DIAG=0 -DADV7535_NO_DEBUG_DUMP)
++
+ set(TFM_PLATFORM_S_DEVICETREE_DIR "${TFM_BUILD_DIR}/generated/devicetree/platform_s")
+ if(NOT EXISTS "${TFM_PLATFORM_S_DEVICETREE_DIR}")
+ 	set(TFM_PLATFORM_S_DEVICETREE_DIR "${TFM_BUILD_DIR}/build-spe/generated/devicetree/platform_s")
+@@ -134,11 +139,14 @@ include(${BASE_DIR}/cmake/openamp_freertos.cmake)
+ set(DISPLAY_PANEL_FILES
+ 	${BASE_DIR}/CM33/NonSecure/FREERTOS/M33TD_NSAppCore/AppDriver/display_driver_system.c
+     ${BASE_DIR}/CM33/NonSecure/FREERTOS/M33TD_NSAppCore/AppDriver/display_panel_fhd.c
++    ${BASE_DIR}/CM33/NonSecure/FREERTOS/M33TD_NSAppCore/AppDriver/display_panel_hdmi.c
++    ${BASE_DIR}/CM33/NonSecure/FREERTOS/M33TD_NSAppCore/AppDriver/adv7535.c
+ 	${BASE_DIR}/../../../../Utilities/M33TD_NSAppCore/Common/display_utils.c
+ )
+ 
+ set(BSP_SRC_FILES ${BSP_SRC_FILES}
+-						${BASE_DIR}/../../../../Drivers/BSP/STM32MP257F-DK/stm32mp257f_disco.c 
++						${BASE_DIR}/../../../../Drivers/BSP/STM32MP257F-DK/stm32mp257f_disco.c
++						${BASE_DIR}/../../../../Drivers/BSP/STM32MP257F-DK/stm32mp257f_disco_bus.c
+ 						)
+ 
+ set(UTILS_SRC_FILES ${UTILS_SRC_FILES}
+@@ -154,6 +162,9 @@ if(BUILD_CONFIG STREQUAL "FULL")
+ 	list(APPEND HAL_SRC_FILES
+ 		${BASE_DIR}/../../../../Drivers/STM32MP2xx_HAL_Driver/Src/stm32mp2xx_hal_ltdc.c
+ 		${BASE_DIR}/Drivers/Src/stm32mp2xx_hal_lvds.c
++		${BASE_DIR}/../../../../Drivers/STM32MP2xx_HAL_Driver/Src/stm32mp2xx_hal_dsi.c
++		${BASE_DIR}/../../../../Drivers/STM32MP2xx_HAL_Driver/Src/stm32mp2xx_hal_i2c.c
++		${BASE_DIR}/../../../../Drivers/STM32MP2xx_HAL_Driver/Src/stm32mp2xx_hal_i2c_ex.c
+ 	)
+ endif()
+ 
+@@ -201,6 +212,23 @@ if(BUILD_CONFIG STREQUAL "FULL")
+ 	add_definitions(-DUSE_LCD_LVDS_EDT_ETML0700Z9NDHA)
+ 	add_definitions(-DLCD_ORIENTATION_PORTRAIT)	
+ 
++	# HDMI output support (DSI -> ADV7535 bridge). LVDS and HDMI are mutually
++	# exclusive and selected at runtime via the ADV7535 hot-plug status.
++	add_definitions(-DHDMI_PANEL_ENABLED=1)
++
++	# Splash layer is true-color ARGB8888 (matches the A35 path): the index is
++	# expanded through the captured palette at decode time so the LTDC layer needs
++	# no CLUT. This removes the per-frame CLUT reload (256 non-atomic reg writes
++	# during scanout) that sparkled at color transitions. 1024x600x4 x2 buffers =
++	# 4.9MB, fits the 7MB free in cm33_cube_data@80a00000 (8MB).
++	# Experiment: disable the ADV7535 internal timing generator so it retimes
++	# directly off the incoming DSI stream. Uncomment to test DSI-paced passthrough.
++	#add_definitions(-DADV7535_DISABLE_TIMING_GEN=1)
++	add_definitions(-DHAL_DSI_MODULE_ENABLED)
++
++	# ADV7535 bridge control uses the DK BSP I2C2 bus.
++	add_definitions(-DHAL_I2C_MODULE_ENABLED)
++
+ 	# Splash animation control (only effective in FULL build)
+ 	if(BOOT_SPLASHSCREEN STREQUAL "DYNAMIC")
+ 		add_definitions(-DSPLASH_ANIMATION_ENABLED=1)
+@@ -274,4 +302,4 @@ set(NS_BUILD_DIR "${CMAKE_CURRENT_BINARY_DIR}" CACHE PATH "Build dir")
+ add_subdirectory(
+     ${BASE_DIR}/../../../../Utilities/M33TD_NSAppCore/postbuild
+     ${CMAKE_BINARY_DIR}/M33TD_NSAppCore_postbuild
+-)
+\ No newline at end of file
++)
+diff --git a/Utilities/M33TD_NSAppCore/App/Inc/logger_task.h b/Utilities/M33TD_NSAppCore/App/Inc/logger_task.h
+index bee1ba91..98c2f758 100644
+--- a/Utilities/M33TD_NSAppCore/App/Inc/logger_task.h
++++ b/Utilities/M33TD_NSAppCore/App/Inc/logger_task.h
+@@ -30,7 +30,7 @@
+ #include "nsappcore_config.h"
+ 
+ /* Exported constants -------------------------------------------------------- */
+-#define LOGGER_QUEUE_SIZE           10     /**< Queue size for Logger Task. */
++#define LOGGER_QUEUE_SIZE           32     /**< Queue size for Logger Task. */
+ #define LOGGER_MSG_MAX_LEN          128    /**< Max length for log message buffer. */
+ 
+ /* Exported types ------------------------------------------------------------ */
+diff --git a/Utilities/M33TD_NSAppCore/App/Src/display_task.c b/Utilities/M33TD_NSAppCore/App/Src/display_task.c
+index 154feecc..90c5c69a 100644
+--- a/Utilities/M33TD_NSAppCore/App/Src/display_task.c
++++ b/Utilities/M33TD_NSAppCore/App/Src/display_task.c
+@@ -100,6 +100,7 @@ int DisplayTask_RpmsgCallback(struct rpmsg_endpoint *ept, void *data,
+   if (strncmp((const char *)data, DISPLAY_CMD_HIDE_SPLASH_MSG,
+               sizeof(DISPLAY_CMD_HIDE_SPLASH_MSG) - 1U) == 0)
+   {
++    APP_LOG_INF("DisplayTask", "STOP_SPLASH_SCREEN received: hiding splash");
+     const DisplayTaskCommand_t cmd = { .type = DISPLAY_CMD_HIDE_SPLASH, .param = 0U };
+     (void)DisplayTask_PostCommand(&cmd);
+     return 0;
+diff --git a/Utilities/M33TD_NSAppCore/Common/display_utils.c b/Utilities/M33TD_NSAppCore/Common/display_utils.c
+index 6df81d54..b5ccceb3 100644
+--- a/Utilities/M33TD_NSAppCore/Common/display_utils.c
++++ b/Utilities/M33TD_NSAppCore/Common/display_utils.c
+@@ -67,6 +67,19 @@ typedef struct {
+ /** @brief Static color palette buffer for display (BGRA8888 bytes). */
+ static DisplayUtilsColor_t display_utils_palette[DISPLAY_UTILS_PALETTE_SIZE];
+ 
++/**
++ * @brief  Write one decoded pixel (palette index) into the framebuffer.
++ *         The index is expanded through the captured palette into ARGB8888 so
++ *         the layer needs no CLUT, matching the A35 24-bit path and removing
++ *         per-frame CLUT reloads.
++ */
++static inline void DisplayUtils_PutPixel(uint8_t *fb, int offset, uint8_t index)
++{
++    const DisplayUtilsColor_t c = display_utils_palette[index];
++    ((uint32_t *)fb)[offset] = 0xFF000000U | ((uint32_t)c.r << 16) |
++                               ((uint32_t)c.g << 8) | (uint32_t)c.b;
++}
++
+ /* Exported functions --------------------------------------------------------*/
+ 
+ /**
+@@ -107,10 +120,6 @@ int DisplayUtils_DecodeSplashBMP(const unsigned char *bmp_data, uint8_t *fb, int
+     int posX = 0;
+     int posY = bmp_height - 1;
+     const int width = bmp_width;
+-    /* fb_row points to the first pixel of row posY in the destination framebuffer.
+-     * Note: for an L8 framebuffer, fb_width is the row stride in pixels.
+-     */
+-    uint8_t *fb_row = fb + posY * fb_width;
+ 
+     while (posY >= 0) {
+         uint8_t count = *bmpPtr++;
+@@ -121,8 +130,6 @@ int DisplayUtils_DecodeSplashBMP(const unsigned char *bmp_data, uint8_t *fb, int
+                 posX = 0;
+                 posY--;
+                 if (posY < 0) break;
+-                /* Move to the start of the next row in the framebuffer (one row up). */
+-                fb_row = fb + posY * fb_width;
+             } else if (cmd == 1) {
+                 /* End of bitmap */
+                 break;
+@@ -133,8 +140,6 @@ int DisplayUtils_DecodeSplashBMP(const unsigned char *bmp_data, uint8_t *fb, int
+                 posX += stepX;
+                 posY -= stepY;
+                 if (posY < 0) break;
+-                /* Update row pointer after cursor moves; column is handled by fb_row[posX]. */
+-                fb_row = fb + posY * fb_width;
+             } else {
+                 /* Absolute mode */
+                 int n = cmd;
+@@ -142,19 +147,24 @@ int DisplayUtils_DecodeSplashBMP(const unsigned char *bmp_data, uint8_t *fb, int
+                 {
+                     if (posX < fb_width && posY < fb_height && posX >= 0 && posY >= 0)
+                     {
+-                        fb_row[posX] = *bmpPtr++;
++                        DisplayUtils_PutPixel(fb, posY * fb_width + posX, *bmpPtr++);
+                     }
+                 }
+                 if (n & 1) bmpPtr++; /* Pad to even */
+             }
+         } else {
+-            /* Encoded mode */
++            /* Encoded mode: one palette index repeated `count` times. Expand the
++             * colour once (not per pixel) - the dominant cost with the D-cache off. */
+             uint8_t val = *bmpPtr++;
++            const DisplayUtilsColor_t c = display_utils_palette[val];
++            const uint32_t px = 0xFF000000U | ((uint32_t)c.r << 16) |
++                                ((uint32_t)c.g << 8) | (uint32_t)c.b;
++            uint32_t *const d32 = (uint32_t *)fb;
+             for (int i = 0; i < count && posX < width; i++, posX++)
+             {
+                 if (posX < fb_width && posY < fb_height && posX >= 0 && posY >= 0)
+                 {
+-                    fb_row[posX] = val;
++                    d32[posY * fb_width + posX] = px;
+                 }
+             }
+         }
+@@ -184,7 +194,7 @@ void DisplayUtils_LTDC_ConfigLayer(uint8_t *fb, int x, int y, int w, int h)
+     layer_cfg.ImageWidth = w;
+     layer_cfg.ImageHeight = h;
+     layer_cfg.FBStartAdress = (uint32_t)fb;
+-    layer_cfg.Alpha = 0xf0;
++    layer_cfg.Alpha = 0xff;
+     layer_cfg.Alpha0 = 0;
+     layer_cfg.Backcolor.Blue = 0xff;
+     layer_cfg.Backcolor.Green = 0xff;
+@@ -193,15 +203,11 @@ void DisplayUtils_LTDC_ConfigLayer(uint8_t *fb, int x, int y, int w, int h)
+     layer_cfg.BlendingFactor2 = LTDC_BLENDING_FACTOR2_PAxCA;
+     layer_cfg.HorMirrorEn = 0;
+     layer_cfg.VertMirrorEn = 0;
+-    layer_cfg.PixelFormat = LTDC_PIXEL_FORMAT_L8;
++    layer_cfg.PixelFormat = LTDC_PIXEL_FORMAT_ARGB8888;
+ 
+     HAL_LTDC_ConfigLayer_NoReload(&hLtdcHandler, &layer_cfg, LTDC_LAYER_3);
+     LTDC_LAYER(&hLtdcHandler, LTDC_LAYER_3)->RCR = LTDC_LxRCR_IMR;
+ 
+-    /* Use the static palette (captured during decode). */
+-    HAL_LTDC_ConfigCLUT(&hLtdcHandler, (uint32_t *)display_utils_palette, DISPLAY_UTILS_PALETTE_SIZE, LTDC_LAYER_3);
+-    LTDC_LAYER(&hLtdcHandler, LTDC_LAYER_3)->CR |= (uint32_t)LTDC_LxCR_CLUTEN;
+-
+     LTDC_LAYER(&hLtdcHandler, LTDC_LAYER_3)->RCR = LTDC_LxRCR_IMR;
+ }
+ 
+@@ -227,11 +233,7 @@ void DisplayUtils_LTDC_HideLayer(void)
+     */
+ void DisplayUtils_FlipBuffers(uint8_t **fb1, uint8_t **fb2, int layer, bool update_palette)
+ {
+-    if (update_palette)
+-    {
+-        HAL_LTDC_ConfigCLUT(&hLtdcHandler, (uint32_t *)display_utils_palette, DISPLAY_UTILS_PALETTE_SIZE, layer);
+-        LTDC_LAYER(&hLtdcHandler, layer)->CR |= (uint32_t)LTDC_LxCR_CLUTEN;
+-    }
++    (void)update_palette;   /* ARGB8888 layer: no CLUT to refresh */
+ 
+     /* Swap pointers. */
+     uint8_t *tmp = *fb1;
+diff --git a/Utilities/M33TD_NSAppCore/Includes/display_panel_config.h b/Utilities/M33TD_NSAppCore/Includes/display_panel_config.h
+index 1eb2e6d4..3302dcff 100644
+--- a/Utilities/M33TD_NSAppCore/Includes/display_panel_config.h
++++ b/Utilities/M33TD_NSAppCore/Includes/display_panel_config.h
+@@ -49,6 +49,12 @@ typedef struct
+   int width;
+   int height;
+ 
++  /* Layer origin within the active display area. 0 for full-screen panels
++   * (LVDS); non-zero to letterbox smaller content inside a larger output
++   * (e.g. 1024x600 content centered in a 1280x720 HDMI frame). */
++  int x_offset;
++  int y_offset;
++
+   void (*init)(void);
+   void (*power_on)(void);
+   void (*power_off)(void);
+diff --git a/Utilities/dt-stm32mp/stm32mp2/m33-td/tfm/stm32mp257f-dk-cm33tdcid-ostl-rcc.dtsi b/Utilities/dt-stm32mp/stm32mp2/m33-td/tfm/stm32mp257f-dk-cm33tdcid-ostl-rcc.dtsi
+index 53fd2590..ece11184 100644
+--- a/Utilities/dt-stm32mp/stm32mp2/m33-td/tfm/stm32mp257f-dk-cm33tdcid-ostl-rcc.dtsi
++++ b/Utilities/dt-stm32mp/stm32mp2/m33-td/tfm/stm32mp257f-dk-cm33tdcid-ostl-rcc.dtsi
+@@ -56,6 +56,7 @@
+ 		FLEXGEN_CFG(20, XBAR_SRC_HSI_KER, 0, 0)
+ 		FLEXGEN_CFG(23, XBAR_SRC_PLL7, 0, 16)
+ 		FLEXGEN_CFG(25, XBAR_SRC_PLL7, 0, 16)
++		/* ck_ltdc: PLL8/4 = 148.5 MHz = 1080p60 pixel clock (matches A35 ck_flexgen_27) */
+ 		FLEXGEN_CFG(27, XBAR_SRC_PLL8, 0, 3)
+ 		FLEXGEN_CFG(28, XBAR_SRC_PLL8, 0, 21)
+ 		FLEXGEN_CFG(29, XBAR_SRC_PLL5, 0, 1)
+-- 
+2.34.1
+

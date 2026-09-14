@@ -1,0 +1,174 @@
+From 5bf49d0ba716f9aeaef48bf44c8c90a2cc6eb863 Mon Sep 17 00:00:00 2001
+From: Nicolas LOUBOUTIN <nicolas.louboutin@st.com>
+Date: Fri, 31 Jul 2026 11:11:38 +0200
+Subject: [PATCH] [debug] add trace of SCMI command for regulator
+
+---
+ module/scmi/src/mod_scmi.c                    | 48 +++++++++++++++++++
+ .../src/mod_scmi_voltage_domain.c             | 18 +++++++
+ .../src/mod_tfm_regu_consumer.c               | 26 +++++-----
+ 3 files changed, 79 insertions(+), 13 deletions(-)
+
+diff --git a/module/scmi/src/mod_scmi.c b/module/scmi/src/mod_scmi.c
+index 604cef21..8bd91d35 100644
+--- a/module/scmi/src/mod_scmi.c
++++ b/module/scmi/src/mod_scmi.c
+@@ -86,6 +86,32 @@ struct scmi_notification_subscribers {
+ 
+ static struct mod_scmi_ctx scmi_ctx;
+ 
++static const char *voltd_msg_name(unsigned int message_id)
++{
++    switch (message_id) {
++    case MOD_SCMI_PROTOCOL_VERSION:
++        return "PROTOCOL_VERSION";
++    case MOD_SCMI_PROTOCOL_ATTRIBUTES:
++        return "PROTOCOL_ATTRIBUTES";
++    case MOD_SCMI_PROTOCOL_MESSAGE_ATTRIBUTES:
++        return "PROTOCOL_MESSAGE_ATTRIBUTES";
++    case MOD_SCMI_VOLTD_DOMAIN_ATTRIBUTES:
++        return "DOMAIN_ATTRIBUTES";
++    case MOD_SCMI_VOLTD_DESCRIBE_LEVELS:
++        return "DESCRIBE_LEVELS";
++    case MOD_SCMI_VOLTD_CONFIG_SET:
++        return "CONFIG_SET";
++    case MOD_SCMI_VOLTD_CONFIG_GET:
++        return "CONFIG_GET";
++    case MOD_SCMI_VOLTD_LEVEL_SET:
++        return "LEVEL_SET";
++    case MOD_SCMI_VOLTD_LEVEL_GET:
++        return "LEVEL_GET";
++    default:
++        return "UNKNOWN";
++    }
++}
++
+ /*
+  * Utility functions
+  */
+@@ -1027,6 +1053,28 @@ static int scmi_process_event(const struct fwk_event *event,
+     ctx->scmi_token = read_token(message_header);
+     message_type_name = get_message_type_str(ctx);
+ 
++    if ((ctx->config->scmi_entity_role == MOD_SCMI_ROLE_PLATFORM) &&
++        (ctx->scmi_message_type == MOD_SCMI_MESSAGE_TYPE_COMMAND) &&
++        (ctx->scmi_protocol_id == MOD_SCMI_PROTOCOL_ID_VOLTAGE_DOMAIN)) {
++        uint32_t domain_id = UINT32_C(0xFFFFFFFF);
++
++        if (payload_size >= sizeof(uint32_t)) {
++            domain_id = ((const uint32_t *)payload)[0];
++        }
++
++        /* Filter: only trace MMC-related domains: vddio1(0), vddio2(1), vdd_emmc(12), vdd_sdcard(17) */
++        if (domain_id == 0 || domain_id == 1 || domain_id == 12 || domain_id == 17) {
++            FWK_LOG_INFO(
++                "[SCMI-RX][VOLTD] svc=%s tok=%" PRIu16 " msg=0x%x(%s) payload=%u domain=%u",
++                service_name,
++                ctx->scmi_token,
++                ctx->scmi_message_id,
++                voltd_msg_name(ctx->scmi_message_id),
++                (unsigned int)payload_size,
++                domain_id);
++        }
++    }
++
+ #if FWK_LOG_LEVEL <= FWK_LOG_LEVEL_DEBUG
+     FWK_LOG_DEBUG(
+         "[SCMI] %s: %s [%" PRIu16 " (0x%x:0x%x)] was received",
+diff --git a/module/scmi_voltage_domain/src/mod_scmi_voltage_domain.c b/module/scmi_voltage_domain/src/mod_scmi_voltage_domain.c
+index a299d1b1..78fe3409 100644
+--- a/module/scmi_voltage_domain/src/mod_scmi_voltage_domain.c
++++ b/module/scmi_voltage_domain/src/mod_scmi_voltage_domain.c
+@@ -663,6 +663,24 @@ static int scmi_voltd_message_handler(fwk_id_t protocol_id, fwk_id_t service_id,
+     const uint32_t *payload, size_t payload_size, unsigned int message_id)
+ {
+     int32_t outmsg;
++    uint32_t domain_id;
++
++    /* Filter: only trace MMC-related domains: vddio1(0), vddio2(1), vdd_emmc(12), vdd_sdcard(17) */
++    domain_id = (payload_size >= sizeof(uint32_t)) ? payload[0] : 0xFFFFFFFFU;
++    if (domain_id == 0 || domain_id == 1 || domain_id == 12 || domain_id == 17) {
++        if (payload_size >= sizeof(uint32_t)) {
++            FWK_LOG_INFO(
++                "[SCMI-HANDLER][VOLTD] msg=0x%x payload=%u domain=%u",
++                message_id,
++                (unsigned int)payload_size,
++                payload[0]);
++        } else {
++            FWK_LOG_INFO(
++                "[SCMI-HANDLER][VOLTD] msg=0x%x payload=%u",
++                message_id,
++                (unsigned int)payload_size);
++        }
++    }
+ 
+     static_assert(FWK_ARRAY_SIZE(handler_table) ==
+         FWK_ARRAY_SIZE(payload_size_table),
+diff --git a/product/tfm-stm32mp2/module/tfm_regu_consumer/src/mod_tfm_regu_consumer.c b/product/tfm-stm32mp2/module/tfm_regu_consumer/src/mod_tfm_regu_consumer.c
+index 267c5c39..a28fdc3b 100644
+--- a/product/tfm-stm32mp2/module/tfm_regu_consumer/src/mod_tfm_regu_consumer.c
++++ b/product/tfm-stm32mp2/module/tfm_regu_consumer/src/mod_tfm_regu_consumer.c
+@@ -81,9 +81,9 @@ static int tfm_regu_consumer_get_config(fwk_id_t dev_id, uint8_t *mode_type,
+     else
+         *mode_id = MOD_VOLTD_MODE_ID_OFF;
+ 
+-    FWK_LOG_INFO("SCMI voltd %u: get config PMIC %s = %#"PRIx8", %#"PRIx8,
+-              fwk_id_get_element_idx(dev_id), regu_name(ctx->dev), *mode_type,
+-              *mode_id);
++//    FWK_LOG_INFO("SCMI voltd %u: get config PMIC %s = %#"PRIx8", %#"PRIx8,
++//              fwk_id_get_element_idx(dev_id), regu_name(ctx->dev), *mode_type,
++//              *mode_id);
+ 
+     return FWK_SUCCESS;
+ }
+@@ -125,9 +125,9 @@ static int tfm_regu_consumer_set_config(fwk_id_t dev_id, uint8_t mode_type,
+         return FWK_E_PARAM;
+     }
+ 
+-    FWK_LOG_INFO("SCMI voltd %u: set config PMIC %s to type %#"PRIx8" / mode %#"PRIx8,
+-              fwk_id_get_element_idx(dev_id), regu_name(ctx->dev), mode_type,
+-              mode_id);
++//    FWK_LOG_INFO("SCMI voltd %u: set config PMIC %s to type %#"PRIx8" / mode %#"PRIx8,
++//              fwk_id_get_element_idx(dev_id), regu_name(ctx->dev), mode_type,
++//              mode_id);
+ 
+     return FWK_SUCCESS;
+ }
+@@ -150,8 +150,8 @@ static int tfm_regu_consumer_get_level(fwk_id_t dev_id, int32_t *level_uv)
+     if (regulator_get_voltage(ctx->dev, level_uv))
+         return FWK_E_PANIC;
+ 
+-    FWK_LOG_INFO("SCMI voltd %u: get level PMIC %s = %ld",
+-              fwk_id_get_element_idx(dev_id), regu_name(ctx->dev), *level_uv);
++//    FWK_LOG_INFO("SCMI voltd %u: get level PMIC %s = %ld",
++//              fwk_id_get_element_idx(dev_id), regu_name(ctx->dev), *level_uv);
+ 
+     return FWK_SUCCESS;
+ }
+@@ -171,8 +171,8 @@ static int tfm_regu_consumer_set_level(fwk_id_t dev_id, int32_t level_uv)
+     if (regulator_set_voltage(ctx->dev, level_uv, level_uv))
+         return FWK_E_DEVICE;
+ 
+-    FWK_LOG_INFO("SCMI voltd %u: set level PMIC %s to %ld",
+-              fwk_id_get_element_idx(dev_id), regu_name(ctx->dev), level_uv);
++//    FWK_LOG_INFO("SCMI voltd %u: set level PMIC %s to %ld",
++//              fwk_id_get_element_idx(dev_id), regu_name(ctx->dev), level_uv);
+ 
+     return FWK_SUCCESS;
+ }
+@@ -224,9 +224,9 @@ static int tfm_regu_consumer_get_info(fwk_id_t dev_id,
+     info->level_range.min_uv = volt_uv[0];
+     info->level_range.max_uv = volt_uv[1];
+ 
+-    FWK_LOG_INFO("SCMI voltd %u: get_info PMIC %s, range [%ld %ld]",
+-              fwk_id_get_element_idx(dev_id), regu_name(ctx->dev),
+-              info->level_range.min_uv, info->level_range.max_uv);
++//    FWK_LOG_INFO("SCMI voltd %u: get_info PMIC %s, range [%ld %ld]",
++//              fwk_id_get_element_idx(dev_id), regu_name(ctx->dev),
++//              info->level_range.min_uv, info->level_range.max_uv);
+ 
+     return FWK_SUCCESS;
+ }
+-- 
+2.34.1
+

@@ -1,0 +1,53 @@
+From ed1aa1b1b4a398ae24b004f203efc4e53523465e Mon Sep 17 00:00:00 2001
+From: Nicolas LOUBOUTIN <nicolas.louboutin@st.com>
+Date: Fri, 28 Aug 2026 17:42:46 +0200
+Subject: [PATCH 9/9] Fix splash framebuffer layout after ARGB8888 switch
+
+The DK HDMI splash update moved shared splash decode/rendering to ARGB8888,
+but EV1 still sized framebuffers as 1 byte per pixel in display_driver_system.
+
+Update EV1 display driver to:
+- compute framebuffer size as width * height * 4
+- place decode_fb after a full ARGB8888 active buffer
+- use panel x_offset/y_offset in LTDC layer configuration
+
+Signed-off-by: Nicolas LOUBOUTIN <nicolas.louboutin@st.com>
+---
+ .../M33TD_NSAppCore/AppDriver/display_driver_system.c      | 7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/Projects/STM32MP257F-EV1/Demonstrations/StarterApp_M33TD/CM33/NonSecure/FREERTOS/M33TD_NSAppCore/AppDriver/display_driver_system.c b/Projects/STM32MP257F-EV1/Demonstrations/StarterApp_M33TD/CM33/NonSecure/FREERTOS/M33TD_NSAppCore/AppDriver/display_driver_system.c
+index e9df03c2..00637ad4 100644
+--- a/Projects/STM32MP257F-EV1/Demonstrations/StarterApp_M33TD/CM33/NonSecure/FREERTOS/M33TD_NSAppCore/AppDriver/display_driver_system.c
++++ b/Projects/STM32MP257F-EV1/Demonstrations/StarterApp_M33TD/CM33/NonSecure/FREERTOS/M33TD_NSAppCore/AppDriver/display_driver_system.c
+@@ -118,6 +118,7 @@ static void DisplayDriver_InitFramebuffers(void)
+   }
+ 
+   fb_size = (uint32_t)display_active_panel->width * (uint32_t)display_active_panel->height;
++  fb_size *= 4U; /* ARGB8888 splash buffers: 4 bytes/pixel */
+   active_fb = (uint8_t *)LCD_FB_START_ADDRESS;
+   decode_fb = (uint8_t *)((uintptr_t)LCD_FB_START_ADDRESS + (uintptr_t)fb_size);
+ }
+@@ -229,7 +230,8 @@ static void DisplayDriver_SystemShowSplash(const void *param)
+                                     (int)display_active_panel->width, (int)display_active_panel->height);
+ 
+   /* Configure layer (uses internal palette captured during decode). */
+-  DisplayUtils_LTDC_ConfigLayer(decode_fb, 0, 0, (int)display_active_panel->width, (int)display_active_panel->height);
++  DisplayUtils_LTDC_ConfigLayer(decode_fb, display_active_panel->x_offset, display_active_panel->y_offset,
++                                (int)display_active_panel->width, (int)display_active_panel->height);
+ 
+   /* Flip to make decoded buffer visible, and update palette/CLUT. */
+   DisplayUtils_FlipBuffers(&active_fb, &decode_fb, LTDC_LAYER_3, true);
+@@ -243,7 +245,8 @@ static void DisplayDriver_SystemShowSplash(const void *param)
+                                     (int)display_active_panel->width, (int)display_active_panel->height);
+ 
+   /* Configure layer for the splash buffer (also loads CLUT). */
+-  DisplayUtils_LTDC_ConfigLayer(active_fb, 0, 0, (int)display_active_panel->width, (int)display_active_panel->height);
++  DisplayUtils_LTDC_ConfigLayer(active_fb, display_active_panel->x_offset, display_active_panel->y_offset,
++                                (int)display_active_panel->width, (int)display_active_panel->height);
+ #endif
+ 
+ #if defined(SPLASH_ANIMATION_ENABLED)
+-- 
+2.34.1
+

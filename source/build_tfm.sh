@@ -19,7 +19,7 @@
 #######################################
 # Constants
 #######################################
-SCRIPT_VERSION="1.3"
+SCRIPT_VERSION="1.5"
 
 SOC_FAMILY="stm32mp2"
 SOC_NAME="stm32mp25"
@@ -67,13 +67,15 @@ DEFAULT_M33_TOOL_LIST=( "imgtool" "wrapper" )
 DEFAULT_MEMORY_DEVICE="emmc"
 DEFAULT_BOOT_DEVICE="sdmmc2"
 
+M33TD_PROJECT_NAME="StarterApp_M33TD"
+
 #######################################
 # Variables
 #######################################
 
 tfm_src=
-tfm_tests_src=
 tfm_ext_dt=
+stm32cubemp2_src=
 
 mbedtls_sub_src=
 mcuboot_sub_src=
@@ -86,13 +88,13 @@ stm32mp2_lp_sub_src=
 stm32mp2xx_hal_driver_sub_src=
 cmcis_core_sub_src=
 cmcis_device_mp2_sub_src=
-stm32cub_stl_sub_src=
 
 tfm_cmake=
 
 nb_states=0
 do_install=0
 do_install_tool=0
+do_secure=0
 
 do_debug=${M33FW_DEFAULT_DEBUG}
 
@@ -139,12 +141,14 @@ usage()
   echo "Usage: `basename $0` [Options] [Board Options]"
   empty_line
   echo "  This script allows building the M33 firmware sources (TF-M and MCUBoot)"
+  echo "  and the STM32CubeMP2 non-secure M33TD application (StarterApp_M33TD)."
   empty_line
   echo "Options:"
   echo "  -h / --help: print this message"
   echo "  -v / --version: get script version"
   echo "  -i / --install: update prebuilt images"
   echo "  -t / --tool: update tools"
+  echo "  -s / --secure: enable secure boot provisioning"
   echo "  -d/--debug: enable script debug traces"
   echo "  --verbose: enable verbosity"
   empty_line
@@ -295,7 +299,8 @@ in_list()
 #######################################
 init_nb_states()
 {
-  nb_states=$((nb_states+1))
+  # one state for TF-M/MCUBoot and one state for non-secure M33TD app
+  nb_states=$((nb_states+2))
   if [[ ${do_install} == 1 ]]; then
     nb_states=$((nb_states+1))
   fi
@@ -357,13 +362,13 @@ extract_buildconfig()
         l_src=($(echo $l_line | awk '{ print $2 }'))
         tfm_src=($(realpath ${l_src}))
         ;;
-      "TFM_TESTS_SRC" )
-        l_src=($(echo $l_line | awk '{ print $2 }'))
-        tfm_tests_src=($(realpath ${l_src}))
-        ;;
       "TFM_EXT_DT" )
         l_src=($(echo $l_line | awk '{ print $2 }'))
         tfm_ext_dt=($(realpath ${l_src}))
+        ;;
+      "STM32CUBEMP2_SRC" )
+        l_src=($(echo $l_line | awk '{ print $2 }'))
+        stm32cubemp2_src=($(realpath ${l_src}))
         ;;
       "MCUBOOT_SUB_SRC" )
         mcuboot_sub_src=($(echo $l_line | awk '{ print $2 }'))
@@ -398,9 +403,6 @@ extract_buildconfig()
       "CMSIS_DEVICE_MP2_SUB_SRC" )
         cmcis_device_mp2_sub_src=($(echo $l_line | awk '{ print $2 }'))
         ;;
-      "STM32CUBE_STL_SUB_SRC" )
-        stm32cub_stl_sub_src=($(echo $l_line | awk '{ print $2 }'))
-        ;;
       esac
     fi
   done < ${M33FW_SOURCE_PATH}/${M33FW_BUILDCONFIG}
@@ -432,17 +434,25 @@ extract_buildconfig()
 
   # CM33TDCID build configuration
   tfm_cmake+="-DSTM32_M33TDCID=ON "
-  # by default TFM_DUMMY_PROVISIONING=ON means use DUMMY value when OTP is not fused.
-  # tfm_cmake+="-DTFM_DUMMY_PROVISIONING=OFF "
-  # when TFM_DUMMY_PROVISIONING=ON override the read OTP by DUMMY value
-  # to unset when TFM_DUMMY_PROVISIONING=OFF
-  tfm_cmake+="-DSTM32_OVERRIDE_OTP=ON "
+
+  # Secure boot disables dummy provisioning and OTP override.
+  if [[ ${do_secure} == 1 ]]; then
+    tfm_cmake+="-DTFM_DUMMY_PROVISIONING=OFF "
+    tfm_cmake+="-DSTM32_OVERRIDE_OTP=OFF "
+  else
+    # by default TFM_DUMMY_PROVISIONING=ON means use DUMMY value when OTP is not fused.
+    # when STM32_OVERRIDE_OTP=ON override the read OTP by DUMMY value
+    tfm_cmake+="-DSTM32_OVERRIDE_OTP=ON "
+  fi
   tfm_cmake+="-DNS=ON "
+
+  # disable use of protected storage
+  tfm_cmake+="-DTFM_PARTITION_PROTECTED_STORAGE=OFF "
 
   # configuration single-device eMMC
   tfm_cmake+="-DSTM32_BOOT_DEV=${boot_device} "
 
-  # external device tree
+  # external device tree root
   tfm_cmake+="-DDTS_EXT_DIR=${tfm_ext_dt} "
 
   # disable tests
@@ -462,8 +472,78 @@ set_platform_buildconfig()
   tfm_cmake_platform="-DTFM_PLATFORM=stm/${soc_version}_${board_flavour}"
 
   tfm_cmake_bl2="-DDTS_BOARD_BL2=mcuboot/${soc_version}-${board_flavour}-cm33tdcid-ostl-${memory_device}-bl2.dts"
-  tfm_cmake_board_s="-DDTS_BOARD_S=tfm/${soc_version}-${board_flavour}-cm33tdcid-ostl-emmc-s.dts"
-  tfm_cmake_board_ns="-DDTS_BOARD_NS=tfm/${soc_version}-${board_flavour}-cm33tdcid-ostl-emmc-ns.dts"
+  tfm_cmake_board_s="-DDTS_BOARD_S=tfm/${soc_version}-${board_flavour}-cm33tdcid-ostl-${memory_device}-s.dts"
+  tfm_cmake_board_ns="-DDTS_BOARD_NS=tfm/${soc_version}-${board_flavour}-cm33tdcid-ostl-${memory_device}-ns.dts"
+}
+
+#######################################
+# Generate non-secure M33TD application
+# Globals:
+#   I stm32cubemp2_src
+#   I m33fw_build_out
+#   I soc_version
+#   I board_flavour
+# Returns:
+#   None
+#######################################
+generate_m33td_app()
+{
+  local board_folder
+  local m33td_project_src
+  local m33td_toolchain
+  local m33td_build_out
+
+  board_folder=$(echo "${soc_version}-${board_flavour}" | tr '[:lower:]' '[:upper:]')
+  m33td_project_src="${stm32cubemp2_src}/${board_folder}/Demonstrations/${M33TD_PROJECT_NAME}"
+  m33td_toolchain="${m33td_project_src}/util/arm-gcc-toolchain.cmake"
+  m33td_build_out="${m33fw_build_out}/m33td"
+
+  if [[ ! -f ${m33td_project_src}/CMakeLists.txt ]]; then
+    error "M33TD project source not found: ${m33td_project_src}"
+    popd >/dev/null 2>&1
+    exit 1
+  fi
+
+  if [[ ! -f ${m33td_toolchain} ]]; then
+    error "M33TD toolchain file not found: ${m33td_toolchain}"
+    popd >/dev/null 2>&1
+    exit 1
+  fi
+
+  if [[ ! -d ${m33fw_build_out}/spe ]]; then
+    error "TF-M build output not found: ${m33fw_build_out}/spe"
+    popd >/dev/null 2>&1
+    exit 1
+  fi
+
+  \rm -rf ${m33td_build_out}
+
+  # Force absolute compiler paths to avoid toolchain file ambiguity when
+  # `which arm-none-eabi-gcc` returns multiple entries in Android env.
+  local m33td_gcc="${M33FW_CROSS_COMPILE_PATH}/arm-none-eabi-gcc"
+  local m33td_gxx="${M33FW_CROSS_COMPILE_PATH}/arm-none-eabi-g++"
+
+  debug "cmake -S ${m33td_project_src} -B ${m33td_build_out} -G Unix Makefiles -DCMAKE_TOOLCHAIN_FILE=${m33td_toolchain} -DCMAKE_C_COMPILER=${m33td_gcc} -DCMAKE_CXX_COMPILER=${m33td_gxx} -DCMAKE_ASM_COMPILER=${m33td_gcc} -DTFM_BUILD_DIR=${m33fw_build_out}/spe -DBUILD_CONFIG=FULL -DBOOT_SPLASHSCREEN=DYNAMIC -DREMOTE_PROC_AUTO_START=ON -DLOW_POWER_DEFAULT_POLICY_ENABLE=1 -DFAULT_EXCEPTION_ENABLE=ON"
+  \cmake -S ${m33td_project_src} -B ${m33td_build_out} -G "Unix Makefiles" \
+    -DCMAKE_TOOLCHAIN_FILE=${m33td_toolchain} \
+    -DCMAKE_C_COMPILER=${m33td_gcc} \
+    -DCMAKE_CXX_COMPILER=${m33td_gxx} \
+    -DCMAKE_ASM_COMPILER=${m33td_gcc} \
+    -DTFM_BUILD_DIR=${m33fw_build_out}/spe \
+    -DBUILD_CONFIG=FULL \
+    -DBOOT_SPLASHSCREEN=DYNAMIC \
+    -DREMOTE_PROC_AUTO_START=ON \
+    -DLOW_POWER_DEFAULT_POLICY_ENABLE=1 \
+    -DFAULT_EXCEPTION_ENABLE=ON &>${redirect_out}
+  \cmake --build ${m33td_build_out} &>${redirect_out}
+  if [ $? -ne 0 ]; then
+    error "Not possible to generate the M33TD non-secure firmware image"
+    if [ ${do_verbose} == 0 ];then
+      error "Add --verbose option to get more information"
+    fi
+    popd >/dev/null 2>&1
+    exit 1
+  fi
 }
 
 #######################################
@@ -526,39 +606,19 @@ generate_m33fw()
   \rm -rf ${m33fw_build_out}/*
 
   # build mcuboot and tf-m secure part
-  debug "cmake -S ${tfm_tests_src}/tests_reg/spe -B ${m33fw_build_out}/spe -DTFM_TOOLCHAIN_FILE=${tfm_src}/toolchain_GNUARM.cmake ${tfm_cmake_platform} ${tfm_cmake} ${tfm_cmake_bl2} ${tfm_cmake_board_s} ${tfm_cmake_board_ns} ${tfm_cmake_test}"
-  \cmake -S ${tfm_tests_src}/tests_reg/spe -B ${m33fw_build_out}/spe -DTFM_TOOLCHAIN_FILE=${tfm_src}/toolchain_GNUARM.cmake \
+  debug "cmake -S ${tfm_src} -B ${m33fw_build_out}/spe -DTFM_TOOLCHAIN_FILE=${tfm_src}/toolchain_GNUARM.cmake ${tfm_cmake_platform} ${tfm_cmake} ${tfm_cmake_bl2} ${tfm_cmake_board_s} ${tfm_cmake_board_ns} ${tfm_cmake_test}"
+  \cmake -S ${tfm_src} -B ${m33fw_build_out}/spe -DTFM_TOOLCHAIN_FILE=${tfm_src}/toolchain_GNUARM.cmake \
     ${tfm_cmake_platform} \
     ${tfm_cmake} \
     ${tfm_cmake_bl2} \
     ${tfm_cmake_board_s} \
     ${tfm_cmake_board_ns} \
     ${tfm_cmake_test} &>${redirect_out}
-  \cmake --build ${m33fw_build_out}/spe &>${redirect_out}
+  \cmake --build ${m33fw_build_out}/spe &>${redirect_out} -- install
   if [ $? -ne 0 ]; then
     error "Not possible to generate the M33 firmware images"
     if [ ${do_verbose} == 0 ];then
       error "Add --verbose option to get more information"
-    fi
-    popd >/dev/null 2>&1
-    exit 1
-  fi
-
-  # build and tf-m non-secure part on top
-  debug "cmake -S ${tfm_tests_src}/tests_reg -B ${m33fw_build_out}/test -DTFM_TOOLCHAIN_FILE=${m33fw_build_out}/api_ns/cmake/toolchain_ns_GNUARM.cmake -DCONFIG_SPE_PATH=${m33fw_build_out}/api_ns ${tfm_cmake_platform} ${tfm_cmake} ${tfm_cmake_bl2} ${tfm_cmake_board_s} ${tfm_cmake_board_ns} ${tfm_cmake_test}"
-  \cmake -S ${tfm_tests_src}/tests_reg -B ${m33fw_build_out}/test -DTFM_TOOLCHAIN_FILE=${m33fw_build_out}/spe/api_ns/cmake/toolchain_ns_GNUARM.cmake \
-    -DCONFIG_SPE_PATH=${m33fw_build_out}/spe/api_ns \
-    ${tfm_cmake_platform} \
-    ${tfm_cmake} \
-    ${tfm_cmake_bl2} \
-    ${tfm_cmake_board_s} \
-    ${tfm_cmake_board_ns} \
-    ${tfm_cmake_test} &>${redirect_out}
-  \cmake --build ${m33fw_build_out}/test &>${redirect_out}
-  if [ $? -ne 0 ]; then
-    error "Not possible to generate the M33 firmware images"
-    if [ ${do_verbose} == 0 ];then
-      error "Increase verbose level to get more information"
     fi
     popd >/dev/null 2>&1
     exit 1
@@ -582,29 +642,35 @@ update_pblm_prebuilt()
     \mkdir -p ${M33FW_PREBUILT_PATH}/${soc_version}-${board_flavour}
   fi
 
-  debug "cp $(find ${m33fw_build_out}/test -name "tfm_s_ns_signed.bin" -print0 | tr '\0' '\n') ${M33FW_PREBUILT_PATH}/${soc_version}-${board_flavour}/tfm.bin"
-  \find ${m33fw_build_out}/test -name "tfm_s_ns_signed.bin" -print0 | xargs -0 -I {} cp {} ${M33FW_PREBUILT_PATH}/${soc_version}-${board_flavour}/tfm.bin
+  # delete all existing binaries
+  \rm -rf ${M33FW_PREBUILT_PATH}/${soc_version}-${board_flavour}/*
 
-  debug "cp $(find ${m33fw_build_out}/spe/build-spe/bin -name "bl2.stm32" -print0 | tr '\0' '\n') ${M33FW_PREBUILT_PATH}/${soc_version}-${board_flavour}/mcuboot.stm32"
-  \find ${m33fw_build_out}/spe/build-spe/bin -name "bl2.stm32" -print0 | xargs -0 -I {} cp {} ${M33FW_PREBUILT_PATH}/${soc_version}-${board_flavour}/mcuboot.stm32
+  # copy mcuboot image
+  debug "cp $(find ${m33fw_build_out}/spe/bin -name "bl2.stm32" -print0 | tr '\0' '\n') ${M33FW_PREBUILT_PATH}/${soc_version}-${board_flavour}/mcuboot.stm32"
+  \find ${m33fw_build_out}/spe/bin -name "bl2.stm32" -print0 | xargs -0 -I {} cp {} ${M33FW_PREBUILT_PATH}/${soc_version}-${board_flavour}/mcuboot.stm32
 
-  debug "cp $(find ${m33fw_build_out}/spe/build-spe/bin -name "ddr_phy_signed.bin" -print0 | tr '\0' '\n') ${M33FW_PREBUILT_PATH}/${soc_version}-${board_flavour}/ddr-pmu.bin"
-  \find ${m33fw_build_out}/spe/build-spe/bin -name "ddr_phy_signed.bin" -print0 | xargs -0 -I {} cp {} ${M33FW_PREBUILT_PATH}/${soc_version}-${board_flavour}/ddr-pmu.bin
+  # copy images for non secure boot (signed with software keys)
+  debug "cp $(find ${m33fw_build_out}/m33td -name "StarterApp_M33TD_CM33_NonSecure_tfm_s_ns_signed.bin" -print0 | tr '\0' '\n') ${M33FW_PREBUILT_PATH}/${soc_version}-${board_flavour}/tfm-starterapp_s_ns_signed.bin"
+  \find ${m33fw_build_out}/m33td -name "StarterApp_M33TD_CM33_NonSecure_tfm_s_ns_signed.bin" -print0 | xargs -0 -I {} cp {} ${M33FW_PREBUILT_PATH}/${soc_version}-${board_flavour}/tfm-starterapp_s_ns_signed.bin
 
-  debug "cp $(find ${m33fw_build_out}/spe/build-spe/bin -name "ddr_phy.bin" -print0 | tr '\0' '\n') ${M33FW_PREBUILT_PATH}/${soc_version}-${board_flavour}/ddr-phys.bin"
-  \find ${m33fw_build_out}/spe/build-spe/bin -name "ddr_phy.bin" -print0 | xargs -0 -I {} cp {} ${M33FW_PREBUILT_PATH}/${soc_version}-${board_flavour}/ddr_phy.bin
+  debug "cp $(find ${m33fw_build_out}/spe/bin -name "ddr_phy_signed.bin" -print0 | tr '\0' '\n') ${M33FW_PREBUILT_PATH}/${soc_version}-${board_flavour}/ddr_phy_signed.bin"
+  \find ${m33fw_build_out}/spe/bin -name "ddr_phy_signed.bin" -print0 | xargs -0 -I {} cp {} ${M33FW_PREBUILT_PATH}/${soc_version}-${board_flavour}/ddr_phy_signed.bin
 
-  debug "cp $(find ${m33fw_build_out}/spe/build-spe/platform/target/native_driver/src/ddr/CMakeFiles/signing_layout_for_ddr_phy.dir -name "signing_layout.o" -print0 | tr '\0' '\n') ${M33FW_PREBUILT_PATH}/${soc_version}-${board_flavour}/ddr_phy.signing_layout"
-  \find ${m33fw_build_out}/spe/build-spe/platform/target/native_driver/src/ddr/CMakeFiles/signing_layout_for_ddr_phy.dir -name "signing_layout.o" -print0 | xargs -0 -I {} cp {} ${M33FW_PREBUILT_PATH}/${soc_version}-${board_flavour}/ddr_phy.signing_layout
+  # copy images for secure boot (signature performed later)
+  debug "cp $(find ${m33fw_build_out}/spe/bin -name "ddr_phy.bin" -print0 | tr '\0' '\n') ${M33FW_PREBUILT_PATH}/${soc_version}-${board_flavour}/ddr-phy.bin"
+  \find ${m33fw_build_out}/spe/bin -name "ddr_phy.bin" -print0 | xargs -0 -I {} cp {} ${M33FW_PREBUILT_PATH}/${soc_version}-${board_flavour}/ddr_phy.bin
 
-  debug "cp $(find ${m33fw_build_out}/spe/build-spe/bin -name "tfm_s.bin" -print0 | tr '\0' '\n') ${M33FW_PREBUILT_PATH}/${soc_version}-${board_flavour}/tfm_s.bin"
-  \find ${m33fw_build_out}/spe/build-spe/bin -name "tfm_s.bin" -print0 | xargs -0 -I {} cp {} ${M33FW_PREBUILT_PATH}/${soc_version}-${board_flavour}/tfm_s.bin
+  debug "cp $(find ${m33fw_build_out}/spe/platform/target/native_driver/src/ddr/CMakeFiles/signing_layout_for_ddr_phy.dir -name "signing_layout.o" -print0 | tr '\0' '\n') ${M33FW_PREBUILT_PATH}/${soc_version}-${board_flavour}/ddr_phy.signing_layout"
+  \find ${m33fw_build_out}/spe/platform/target/native_driver/src/ddr/CMakeFiles/signing_layout_for_ddr_phy.dir -name "signing_layout.o" -print0 | xargs -0 -I {} cp {} ${M33FW_PREBUILT_PATH}/${soc_version}-${board_flavour}/ddr_phy.signing_layout
+
+  debug "cp $(find ${m33fw_build_out}/spe/bin -name "tfm_s.bin" -print0 | tr '\0' '\n') ${M33FW_PREBUILT_PATH}/${soc_version}-${board_flavour}/tfm_s.bin"
+  \find ${m33fw_build_out}/spe/bin -name "tfm_s.bin" -print0 | xargs -0 -I {} cp {} ${M33FW_PREBUILT_PATH}/${soc_version}-${board_flavour}/tfm_s.bin
+
+  debug "cp $(find ${m33fw_build_out}/m33td -name "StarterApp_M33TD__CM33_NonSecure.bin" -print0 | tr '\0' '\n') ${M33FW_PREBUILT_PATH}/${soc_version}-${board_flavour}/starterapp_ns.bin"
+  \find ${m33fw_build_out}/m33td -name "StarterApp_M33TD_CM33_NonSecure.bin" -print0 | xargs -0 -I {} cp {} ${M33FW_PREBUILT_PATH}/${soc_version}-${board_flavour}/starterapp_ns.bin
 
   debug "cp $(find ${m33fw_build_out}/spe/api_ns/image_signing/layout_files -name "signing_layout_s_ns.o" -print0 | tr '\0' '\n') ${M33FW_PREBUILT_PATH}/${soc_version}-${board_flavour}/tfm_s_ns.signing_layout"
   \find ${m33fw_build_out}/spe/api_ns/image_signing/layout_files -name "signing_layout_s_ns.o" -print0 | xargs -0 -I {} cp {} ${M33FW_PREBUILT_PATH}/${soc_version}-${board_flavour}/tfm_s_ns.signing_layout
-
-  debug "cp $(find ${m33fw_build_out}/test/bin -name "tfm_ns.bin" -print0 | tr '\0' '\n') ${M33FW_PREBUILT_PATH}/${soc_version}-${board_flavour}/tfm_ns.bin"
-  \find ${m33fw_build_out}/test/bin -name "tfm_ns.bin" -print0 | xargs -0 -I {} cp {} ${M33FW_PREBUILT_PATH}/${soc_version}-${board_flavour}/tfm_ns.bin
 }
 
 #######################################
@@ -622,7 +688,7 @@ if [[ "$0" != "$BASH_SOURCE" ]]; then
 fi
 
 # check the options
-while getopts "hvitdgb:-:" option; do
+while getopts "hvitdgsb:-:" option; do
   case "${option}" in
     -)
       # Treat long options
@@ -646,6 +712,9 @@ while getopts "hvitdgb:-:" option; do
           ;;
         tool)
           do_install_tool=1
+          ;;
+        secure)
+          do_secure=1
           ;;
         debug)
           do_debug=1
@@ -681,6 +750,9 @@ while getopts "hvitdgb:-:" option; do
       ;;
     t)
       do_install_tool=1
+      ;;
+    s)
+      do_secure=1
       ;;
     d)
       do_debug=1
@@ -734,6 +806,10 @@ if [[ ! -d ${M33FW_CROSS_COMPILE_PATH} ]]; then
   exit 1
 fi
 
+# Ensure toolchain binaries are available for both TF-M and M33TD CMake toolchains
+export PATH=${M33FW_CROSS_COMPILE_PATH}:$PATH
+export CROSS_COMPILE=arm-none-eabi
+
 if [ ! -d "${M33FW_OUT}" ]; then
   \mkdir -p ${M33FW_OUT}
 fi
@@ -768,8 +844,11 @@ do
     state "Generate TF-M image for ${soc_version}-${board_flavour} board"
     generate_m33fw
 
+    state "Generate M33TD non-secure image for ${soc_version}-${board_flavour} board"
+    generate_m33td_app
+
     if [[ ${do_install} == 1 ]]; then
-      state "Update TF-M prebuilt image for ${soc_version}-${board_flavour} board"
+      state "Update TF-M and M33TD prebuilt image for ${soc_version}-${board_flavour} board"
       update_pblm_prebuilt
     fi
 

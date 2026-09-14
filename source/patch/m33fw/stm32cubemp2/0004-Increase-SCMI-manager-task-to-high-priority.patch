@@ -1,0 +1,42 @@
+From d5f13920bd764d2a1c36579b4b1bf2fc33bc0ec0 Mon Sep 17 00:00:00 2001
+From: Nicolas LOUBOUTIN <nicolas.louboutin@st.com>
+Date: Tue, 28 Jul 2026 15:31:46 +0200
+Subject: [PATCH 4/9] Increase SCMI manager task to high priority
+
+Reduce potential timeout on requester increasing the SCMI priority compare to other non essential tasks
+
+Signed-off-by: Nicolas LOUBOUTIN <nicolas.louboutin@st.com>
+---
+ .../CM33/NonSecure/FREERTOS/App/app_tasks_config.h              | 2 +-
+ .../CM33/NonSecure/FREERTOS/App/app_tasks_config.h              | 2 +-
+ 2 files changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/Projects/STM32MP257F-DK/Demonstrations/StarterApp_M33TD/CM33/NonSecure/FREERTOS/App/app_tasks_config.h b/Projects/STM32MP257F-DK/Demonstrations/StarterApp_M33TD/CM33/NonSecure/FREERTOS/App/app_tasks_config.h
+index d5e0fb56..b829afdb 100644
+--- a/Projects/STM32MP257F-DK/Demonstrations/StarterApp_M33TD/CM33/NonSecure/FREERTOS/App/app_tasks_config.h
++++ b/Projects/STM32MP257F-DK/Demonstrations/StarterApp_M33TD/CM33/NonSecure/FREERTOS/App/app_tasks_config.h
+@@ -68,7 +68,7 @@
+ #define ENABLE_SCMI_MGR_TASK           1
+ #endif
+ #define SCMI_MGR_TASK_STACK_SIZE       1024 /**< Stack size for SCMI Manager Task. */
+-#define SCMI_MGR_TASK_PRIORITY         osPriorityNormal /**< Standard priority for IPCC/SCMI management. */
++#define SCMI_MGR_TASK_PRIORITY         osPriorityHigh /**< High priority to prevent SCMI timeouts due to task scheduling contention. */
+ 
+ /*------------------- Low Power Manager Task -------------------*/
+ /**
+diff --git a/Projects/STM32MP257F-EV1/Demonstrations/StarterApp_M33TD/CM33/NonSecure/FREERTOS/App/app_tasks_config.h b/Projects/STM32MP257F-EV1/Demonstrations/StarterApp_M33TD/CM33/NonSecure/FREERTOS/App/app_tasks_config.h
+index 1778903a..5653cef5 100644
+--- a/Projects/STM32MP257F-EV1/Demonstrations/StarterApp_M33TD/CM33/NonSecure/FREERTOS/App/app_tasks_config.h
++++ b/Projects/STM32MP257F-EV1/Demonstrations/StarterApp_M33TD/CM33/NonSecure/FREERTOS/App/app_tasks_config.h
+@@ -68,7 +68,7 @@
+ #define ENABLE_SCMI_MGR_TASK           1
+ #endif
+ #define SCMI_MGR_TASK_STACK_SIZE       1024 /**< Stack size for SCMI Manager Task. */
+-#define SCMI_MGR_TASK_PRIORITY         osPriorityNormal /**< Standard priority for IPCC/SCMI management. */
++#define SCMI_MGR_TASK_PRIORITY         osPriorityHigh /**< High priority to prevent SCMI timeouts due to task scheduling contention. */
+ 
+ /*------------------- Low Power Manager Task -------------------*/
+ /**
+-- 
+2.34.1
+

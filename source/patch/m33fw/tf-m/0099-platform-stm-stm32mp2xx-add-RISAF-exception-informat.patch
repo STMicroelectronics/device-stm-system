@@ -1,0 +1,174 @@
+From 9337980aef3183890411b5350c43bf646921976e Mon Sep 17 00:00:00 2001
+From: Nicolas LOUBOUTIN <nicolas.louboutin@st.com>
+Date: Wed, 22 Jul 2026 17:51:33 +0200
+Subject: [PATCH 5/5] platform: stm: stm32mp2xx: add RISAF exception
+ information for debug
+
+Signed-off-by: Nicolas LOUBOUTIN <nicolas.louboutin@st.com>
+---
+ .../native_driver/include/stm32_risaf.h       | 21 +++++++
+ .../native_driver/src/rif/stm32_iac.c         |  4 ++
+ .../native_driver/src/rif/stm32_risaf.c       | 62 +++++++++++++++++++
+ 3 files changed, 87 insertions(+)
+ create mode 100644 platform/ext/target/stm/common/stm32mp2xx/native_driver/include/stm32_risaf.h
+
+diff --git a/platform/ext/target/stm/common/stm32mp2xx/native_driver/include/stm32_risaf.h b/platform/ext/target/stm/common/stm32mp2xx/native_driver/include/stm32_risaf.h
+new file mode 100644
+index 000000000..1dfb8f348
+--- /dev/null
++++ b/platform/ext/target/stm/common/stm32mp2xx/native_driver/include/stm32_risaf.h
+@@ -0,0 +1,21 @@
++/* SPDX-License-Identifier: BSD-3-Clause */
++/*
++ * Copyright (c) 2025, STMicroelectronics - All Rights Reserved
++ */
++#ifndef __STM32_RISAF_H
++#define __STM32_RISAF_H
++
++/**
++ * stm32_risaf_print_erroneous_data - Print RISAF illegal access information
++ *
++ * Iterates all RISAF instances and, for each one that has a pending illegal
++ * access flag (IASR != 0), dumps IAESR0/IAESR1 (error status) and
++ * IADDR0/IADDR1 (faulty address, resolved to physical) over the debug UART.
++ *
++ * Intended to be called from the IAC ISR error path so that the memory address
++ * that triggered a firewall violation is visible before the system halts or
++ * resets.
++ */
++void stm32_risaf_print_erroneous_data(void);
++
++#endif /* __STM32_RISAF_H */
+diff --git a/platform/ext/target/stm/common/stm32mp2xx/native_driver/src/rif/stm32_iac.c b/platform/ext/target/stm/common/stm32mp2xx/native_driver/src/rif/stm32_iac.c
+index b63e4bb8e..7448290db 100644
+--- a/platform/ext/target/stm/common/stm32mp2xx/native_driver/src/rif/stm32_iac.c
++++ b/platform/ext/target/stm/common/stm32mp2xx/native_driver/src/rif/stm32_iac.c
+@@ -23,6 +23,7 @@
+ #include <pm/device.h>
+ #include <pm/pm.h>
+ #include <irq.h>
++#include <stm32_risaf.h>
+ 
+ /* IAC offset register */
+ #define _IAC_IER0		U(0x000)
+@@ -193,6 +194,9 @@ static irqreturn_t stm32_iac_isr(void *data)
+ 		io_write32(drv_cfg->base + _IAC_ICR0 + offset, isr);
+ 	}
+ 
++	if (error)
++		stm32_risaf_print_erroneous_data();
++
+ 	if (error)
+ 		access_violation_handler();
+ 
+diff --git a/platform/ext/target/stm/common/stm32mp2xx/native_driver/src/rif/stm32_risaf.c b/platform/ext/target/stm/common/stm32mp2xx/native_driver/src/rif/stm32_risaf.c
+index 286e12048..80ee7a281 100644
+--- a/platform/ext/target/stm/common/stm32mp2xx/native_driver/src/rif/stm32_risaf.c
++++ b/platform/ext/target/stm/common/stm32mp2xx/native_driver/src/rif/stm32_risaf.c
+@@ -29,6 +29,8 @@
+ #include <pm/pm.h>
+ #include <string.h>
+ #include <strings.h>
++#include <uart_stdout.h>
++#include <stm32_risaf.h>
+ 
+ #include <dt-bindings/rif/stm32mp2-risaf.h>
+ 
+@@ -39,6 +41,12 @@ extern int boot_add_data_to_shared_area(uint8_t major_type,
+ 
+ /* ID Registers */
+ #define _RISAF_SR			0x04U
++#define _RISAF_IASR			0x08U
++#define _RISAF_IACR			0x0CU
++#define _RISAF_IAESR0			0x20U
++#define _RISAF_IADDR0			0x24U
++#define _RISAF_IAESR1			0x28U
++#define _RISAF_IADDR1			0x2CU
+ #define _RISAF_KEYR			0x30U
+ #define _RISAF_REG_CFGR			0x40U
+ #define _RISAF_REG_STARTR		0x44U
+@@ -59,6 +67,11 @@ extern int boot_add_data_to_shared_area(uint8_t major_type,
+ #define _RISAF_HWCFGR			0xFF0U
+ #define _RISAF_VERR			0xFF4U
+ 
++/* _RISAF_IACR register fields */
++#define _RISAF_IACR_CAEF			BIT(0)
++#define _RISAF_IACR_IAEF0			BIT(1)
++#define _RISAF_IACR_IAEF1			BIT(2)
++
+ /* _RISAF_SR register fields */
+ #define _RISAF_SR_KEYVALID_SHIFT	U(0)
+ #define _RISAF_SR_KEYVALID		BIT(_RISAF_SR_KEYVALID_SHIFT)
+@@ -225,6 +238,7 @@ struct stm32_risaf_variant {
+ 
+ struct stm32_risaf_config {
+ 	uintptr_t base;
++	uintptr_t mem_base; /* base of the managed memory window (from st,mem-map) */
+ 	const struct device *clk_dev;
+ 	const clk_subsys_t clk_subsys;
+ 	const struct risaf_dt_region *dt_regions;
+@@ -823,6 +837,53 @@ out_access:
+ 	return err;
+ }
+ 
++void stm32_risaf_print_erroneous_data(void)
++{
++	const struct device *devices;
++	size_t count = device_get_all(&devices);
++	char tmp[80];
++
++	for (size_t i = 0; i < count; i++) {
++		const struct device *dev = &devices[i];
++		const struct stm32_risaf_config *cfg;
++		uintptr_t base;
++		uint32_t iasr, iaesr0, iaddr0, iaesr1, iaddr1;
++
++		if (dev->api != (const void *)&stm32_risaf_firewall_api)
++			continue;
++
++		cfg = dev_get_config(dev);
++		base = cfg->base;
++
++		iasr = io_read32(base + _RISAF_IASR);
++		if (!iasr)
++			continue;
++
++		snprintf(tmp, sizeof(tmp), "RISAF [%s] illegal access (IASR=%#010x):\r\n",
++			 dev->name, iasr);
++		stdio_output_string((const unsigned char *)tmp, strlen(tmp));
++
++		iaesr0 = io_read32(base + _RISAF_IAESR0);
++		iaddr0 = io_read32(base + _RISAF_IADDR0);
++		snprintf(tmp, sizeof(tmp), "  IAESR0=%#010x IADDR0=%#010x (phys=%#010x)\r\n",
++			 iaesr0, iaddr0, (uint32_t)(cfg->mem_base + iaddr0));
++		stdio_output_string((const unsigned char *)tmp, strlen(tmp));
++
++		iaesr1 = io_read32(base + _RISAF_IAESR1);
++		if (iaesr1) {
++			iaddr1 = io_read32(base + _RISAF_IADDR1);
++			snprintf(tmp, sizeof(tmp),
++				 "  IAESR1=%#010x IADDR1=%#010x (phys=%#010x)\r\n",
++				 iaesr1, iaddr1, (uint32_t)(cfg->mem_base + iaddr1));
++			stdio_output_string((const unsigned char *)tmp, strlen(tmp));
++		}
++
++		/* Clear illegal access flags */
++		io_write32(base + _RISAF_IACR,
++			   _RISAF_IACR_CAEF | _RISAF_IACR_IAEF0 | _RISAF_IACR_IAEF1);
++	}
++}
++
+ #ifdef CONFIG_PM_DEVICE
+ static int stm32_risaf_pm_action(const struct device *dev,
+ 				 enum pm_device_action action, uint32_t pm_hint)
+@@ -915,6 +976,7 @@ DT_INST_ACCESS_CTRLS_DEFINE(n);								\
+ 											\
+ static const struct stm32_risaf_config stm32_risaf_cfg_##name####n = {			\
+ 	.base = DT_INST_REG_ADDR(n),							\
++	.mem_base = DT_PROP_BY_IDX(DT_DRV_INST(n), st_mem_map, 1),			\
+ 	.clk_dev = DEVICE_DT_GET(DT_INST_CLOCKS_CTLR(n)),				\
+ 	.clk_subsys = (clk_subsys_t) DT_INST_CLOCKS_CELL(n, bits),			\
+ 	.dt_regions = _RISAF_REGIONS_GET(DT_DRV_INST(n)),				\
+-- 
+2.34.1
+

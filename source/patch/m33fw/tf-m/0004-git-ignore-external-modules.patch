@@ -1,7 +1,7 @@
-From a787ad78bd816cca5de5589f2cbfc10652595f3d Mon Sep 17 00:00:00 2001
+From 2947dd9282ca045b1d2cba8db7b74d019dddd770 Mon Sep 17 00:00:00 2001
 From: Nicolas LOUBOUTIN <nicolas.louboutin@st.com>
 Date: Tue, 20 Jan 2026 09:50:54 +0100
-Subject: [PATCH 4/4] git ignore external modules
+Subject: [PATCH 4/5] git ignore external modules
 
 all external modules are part of dedicated repositories.
 

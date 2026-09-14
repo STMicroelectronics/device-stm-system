@@ -1,0 +1,21 @@
+From 60ab8b1c5ddb6127a0713674025495916f7a234d Mon Sep 17 00:00:00 2001
+From: Nicolas LOUBOUTIN <nicolas.louboutin@st.com>
+Date: Wed, 12 Aug 2026 14:27:25 +0200
+Subject: [PATCH 6/9] git: ignore build out directory
+
+Signed-off-by: Nicolas LOUBOUTIN <nicolas.louboutin@st.com>
+---
+ .gitignore | 1 +
+ 1 file changed, 1 insertion(+)
+ create mode 100644 .gitignore
+
+diff --git a/.gitignore b/.gitignore
+new file mode 100644
+index 00000000..ba077a40
+--- /dev/null
++++ b/.gitignore
+@@ -0,0 +1 @@
++bin
+-- 
+2.34.1
+

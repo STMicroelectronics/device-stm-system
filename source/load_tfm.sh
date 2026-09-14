@@ -19,7 +19,7 @@
 #######################################
 # Constants
 #######################################
-SCRIPT_VERSION="1.2"
+SCRIPT_VERSION="1.3"
 
 SOC_FAMILY="stm32mp2"
 SOC_NAME="stm32mp25"
@@ -53,6 +53,7 @@ M33FW_CONFIG_STATUS_PATH="${COMMON_PATH}/configs/m33fw.config"
 force_load=0
 nb_states=0
 
+do_submodule=0
 do_verbose=0
 
 msg_patch=0
@@ -232,6 +233,9 @@ init_nb_states()
         "FILE_PATH" )
           msg_patch=0
           ;;
+        "FILE_REL_PATH" )
+          msg_patch=0
+          ;;
         "PATCH"* )
           if [ ${msg_patch} == 0 ]; then
             nb_states=$((nb_states+1))
@@ -315,7 +319,7 @@ apply_patch()
     loc_patch_path+=".patch"
   fi
 
-  \git am ${loc_patch_path}  &>${redirect_out}
+  \git am --keep-cr ${loc_patch_path}  &>${redirect_out}
   if [ $? -ne 0 ]; then
     error "Not possible to apply patch ${loc_patch_path}, please review android_xxxx.config"
     teardown "ERROR"
@@ -387,16 +391,16 @@ load_sources()
           \rm -rf ${m33fw_cur_path}  >/dev/null 2>&1
           if [ -n "${m33fw_cache+1}" ]; then
             if [ -n "${m33fw_version}" ]; then
-              \git clone --recurse-submodules -b ${m33fw_version} --reference ${m33fw_cache} ${git_path} ${m33fw_cur_path}  &>${redirect_out}
+              \git clone -b ${m33fw_version} --reference ${m33fw_cache} ${git_path} ${m33fw_cur_path}  &>${redirect_out}
             else
 
-              \git clone --recurse-submodules --reference ${m33fw_cache} ${git_path} ${m33fw_cur_path}  &>${redirect_out}
+              \git clone --reference ${m33fw_cache} ${git_path} ${m33fw_cur_path}  &>${redirect_out}
             fi
           else
             if [ -n "${m33fw_version}" ]; then
-              \git clone --recurse-submodules -b ${m33fw_version} ${git_path} ${m33fw_cur_path}  &>${redirect_out}
+              \git clone -b ${m33fw_version} ${git_path} ${m33fw_cur_path}  &>${redirect_out}
             else
-              \git clone --recurse-submodules ${git_path} ${m33fw_cur_path}  &>${redirect_out}
+              \git clone ${git_path} ${m33fw_cur_path}  &>${redirect_out}
             fi
           fi
           if [ $? -ne 0 ]; then
@@ -405,6 +409,7 @@ load_sources()
             exit 1
           fi
           m33fw_version=""
+          do_submodule=1
           ;;
         "GIT_SHA1" )
           git_sha1=($(echo $line | awk '{ print $2 }'))
@@ -414,6 +419,10 @@ load_sources()
             error "Not possible to checkout ${git_sha1} for ${git_path}"
             teardown "ERROR"
             exit 1
+          fi
+          if [[ ${do_submodule} == 1 ]]; then
+            \git submodule update --init --recursive &>${redirect_out}
+            do_submodule=0
           fi
           \popd  &>${redirect_out}
           ;;
@@ -477,7 +486,7 @@ load_sources()
           patch_dir=($(echo $line | awk '{ print $2 }'))
           \pushd ${m33fw_cur_path} &>${redirect_out}
           state "Applying required patches to ${m33fw_cur_path}"
-          \git am ${patch_dir}/*.patch &>${redirect_out}
+          \git am --keep-cr ${patch_dir}/*.patch &>${redirect_out}
           if [ $? -ne 0 ]; then
             \popd &>${redirect_out}
             error "can't apply patches, please review load configuration"

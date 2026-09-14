@@ -1,7 +1,7 @@
-From 584979b5452a05e5c264072b405261588c5df1ef Mon Sep 17 00:00:00 2001
+From 712cf0137a6468b2888309f1dd3aef90d7490cf1 Mon Sep 17 00:00:00 2001
 From: Nicolas LOUBOUTIN <nicolas.louboutin@st.com>
 Date: Tue, 20 Jan 2026 09:48:42 +0100
-Subject: [PATCH 3/4] set CMP0177 policy if exists
+Subject: [PATCH 3/5] set CMP0177 policy if exists
 
 Avoid following warning :
 Policy CMP0177 is not set: install() DESTINATION paths are normalized.
@@ -13,7 +13,7 @@ Use the cmake_policy command to set the policy and suppress this warning.
  2 files changed, 10 insertions(+)
 
 diff --git a/platform/ext/target/stm/common/stm32mp2xx/CMakeLists.txt b/platform/ext/target/stm/common/stm32mp2xx/CMakeLists.txt
-index 9a81f1bc6..f88468aa5 100644
+index 1c3c4cd11..9067e6d44 100644
 --- a/platform/ext/target/stm/common/stm32mp2xx/CMakeLists.txt
 +++ b/platform/ext/target/stm/common/stm32mp2xx/CMakeLists.txt
 @@ -6,6 +6,11 @@
